@@ -1,37 +1,27 @@
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { JeepPhysics } from '../engine/JeepPhysics';
-import { clamp, pick, randRange } from '../engine/Spring';
+import { clamp, pick } from '../engine/Spring';
+import { createRoutePose, type BuildingPrism, type District, type Route42E } from '../route/Route42E';
+import { InstancePool, hash } from './city/InstancePool';
+import { Landmarks, occluder, type Occluder } from './city/Landmarks';
+import { facadeMaterial, facadeUniforms, shopSigns } from './city/materials';
+import { LATERAL, RoadRibbon } from './city/RoadRibbon';
 import { CABIN } from './layout';
-import { canvasTexture } from './materials';
 
-const CHUNK = 24;
-const CHUNKS = 10;
-const BEHIND = 84;
 const ROAD = CABIN.road;
-
-interface Occluder {
-  x: number;
-  y: number;
-  z: number;
-  hx: number;
-  hy: number;
-  hz: number;
-  density: number;
-}
-
-interface Chunk {
-  group: THREE.Group;
-  occluders: Occluder[];
-  /** Local z of the street lamps on the kerb (+X) and far (-X) sides. */
-  lamps: [number, number];
-}
-
-interface Vehicle {
-  group: THREE.Group;
-  speed: number;
-  wait: number;
-}
+const BUILDING_RADIUS = 195;
+const REBUILD_EVERY = 20;
+/** Spacing of roadside stations used for infill and street furniture. */
+const STATION = 8;
+const STATIONS_BEHIND = 12;
+const STATIONS_AHEAD = 28;
+const HASH_CELL = 64;
+/** Infill must keep this far from every road centreline. */
+const ROAD_CLEAR = 7.4;
+/** Open frontage kept in front of the set-back landmarks, by feature type. */
+const FORECOURT: Partial<Record<string, number>> = { capitol: 88, jysquare: 80, tcc: 40 };
+/** Departing IT Park, nothing tall is added on the sunward (kerb) side. */
+const SUNLIT_START = 150;
 
 export interface CityLook {
   windowGlow: number;
@@ -39,195 +29,150 @@ export interface CityLook {
   rain: number;
 }
 
-const facadeUniforms = { uWindowGlow: { value: 0 } };
-
-/** Concrete facade with a window grid computed from the box's world size. */
-function facadeMaterial(color: string): THREE.MeshStandardMaterial {
-  const material = new THREE.MeshStandardMaterial({ color, roughness: 0.92 });
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.uWindowGlow = facadeUniforms.uWindowGlow;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vFacade; varying vec3 vFaceN; varying vec3 vSize;')
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        vSize = vec3(length(modelMatrix[0].xyz), length(modelMatrix[1].xyz), length(modelMatrix[2].xyz));
-        vFacade = (position + 0.5) * vSize;
-        vFaceN = normal;`,
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uWindowGlow;
-        varying vec3 vFacade; varying vec3 vFaceN; varying vec3 vSize;
-        float facadeHash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
-        float windowMask; float windowLit; float windowSeed;`,
-      )
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        {
-          float across = abs(vFaceN.x) > 0.5 ? vFacade.z : vFacade.x;
-          vec2 g = vec2(across / 1.15, vFacade.y / 1.45);
-          vec2 cell = floor(g);
-          vec2 f = fract(g);
-          float side = 1.0 - step(0.5, abs(vFaceN.y));
-          windowMask = step(0.18, f.x) * step(f.x, 0.82) * step(0.3, f.y) * step(f.y, 0.78) * side;
-          windowMask *= step(g.y + 0.25, vSize.y / 1.45);
-          windowSeed = facadeHash(cell + vSize.xy * 13.7);
-          windowLit = step(0.58, windowSeed);
-          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.38, windowMask);
-          // Floor slab lines.
-          diffuseColor.rgb *= 1.0 - 0.12 * step(0.93, f.y) * side;
-        }`,
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        {
-          vec3 warm = mix(vec3(1.0, 0.62, 0.28), vec3(0.75, 0.85, 1.0), step(0.9, windowSeed));
-          totalEmissiveRadiance += warm * windowMask * windowLit * uWindowGlow * (0.5 + windowSeed);
-        }`,
-      );
-  };
-  material.customProgramCacheKey = () => 'sakay-facade';
-  return material;
+interface Lamp {
+  x: number;
+  z: number;
+  side: 0 | 1;
 }
 
-/** Endless Cebu street, recycled chunk by chunk along the direction of travel. */
+const colors = (list: string[]) => list.map((c) => new THREE.Color(c));
+
+const FACADE_COLORS = [
+  colors(['#d8c3a5', '#c9a48a', '#e3d6c1', '#a9b3ad', '#cf9f7c', '#e0b89a', '#d9d1c4', '#b7c4bd']),
+  colors(['#e6d9c2', '#d2b29a', '#b9bfc4', '#ded3c0', '#c7a98b', '#9fa8b8']),
+  colors(['#9fb2c1', '#b7c6cf', '#8c9dae', '#c3c9cc', '#a9bcc0']),
+];
+const AWNING_COLORS = colors(['#b4503c', '#2f6f78', '#d09a35', '#5d7048', '#7b4f6a', '#39618c']);
+const LEAF_COLORS = colors(['#47643a', '#557342', '#3b5a40', '#617a3c']);
+
+/** The streets of 42E, streamed around the stationary cabin. */
 export class CityStreamer {
   readonly group = new THREE.Group();
+  /** World-space content, positioned relative to `origin`. Street life lives here too. */
+  readonly content = new THREE.Group();
+  /** Floating origin: keeps GPU coordinates small across a 33 km loop. */
+  readonly origin = new THREE.Vector2();
+  readonly road: RoadRibbon;
 
-  private readonly world = new THREE.Group();
-  private readonly chunks: Chunk[] = [];
-  private readonly vehicles: Vehicle[] = [];
+  private readonly sway = new THREE.Group();
+  private readonly turn = new THREE.Group();
+  private readonly landmarks: Landmarks;
+  private readonly buildingGrid = new Map<string, BuildingPrism[]>();
+  private occluders: Occluder[] = [];
+  private lamps: Lamp[] = [];
+  private builtAt = Number.NaN;
+  private readonly jeep = createRoutePose();
+  private readonly pose = createRoutePose();
+  private readonly pose2 = createRoutePose();
 
-  private readonly unitBox = new THREE.BoxGeometry(1, 1, 1);
-  private readonly canopy = new THREE.IcosahedronGeometry(1, 2);
-  private readonly cylinder = new THREE.CylinderGeometry(1, 1, 1, 10);
-  private readonly wire: THREE.TubeGeometry;
+  private readonly walls: InstancePool[];
+  private readonly parapets: InstancePool;
+  private readonly storefronts: InstancePool;
+  private readonly awnings: InstancePool;
+  private readonly signs: InstancePool[];
+  private readonly trunks: InstancePool;
+  private readonly canopies: InstancePool;
+  private readonly fronds: InstancePool;
+  private readonly poles: InstancePool;
+  private readonly bars: InstancePool;
+  private readonly wires: InstancePool;
+  private readonly lampGlows: InstancePool;
+  private readonly plazaGlows: InstancePool;
+  private readonly shedRoofs: InstancePool;
 
-  private readonly facades = ['#d8c3a5', '#c9a48a', '#e3d6c1', '#a9b3ad', '#cf9f7c', '#9fa8b8', '#e0b89a'].map(facadeMaterial);
-  private readonly concrete = new THREE.MeshStandardMaterial({ color: '#9b958c', roughness: 0.95 });
-  private readonly metal = new THREE.MeshStandardMaterial({ color: '#4a4744', roughness: 0.7, metalness: 0.3 });
-  private readonly leaves = ['#3f5a35', '#4d6a3a', '#35503a'].map(
-    (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.95 }),
-  );
-  private readonly trunk = new THREE.MeshStandardMaterial({ color: '#5a4534', roughness: 1 });
-  private readonly awnings = ['#b4503c', '#2f6f78', '#d09a35', '#5d7048', '#7b4f6a'].map(
-    (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.8 }),
-  );
-  private readonly signs: THREE.MeshStandardMaterial[];
+  private readonly signMaterials = shopSigns();
   private readonly lampGlass = new THREE.MeshStandardMaterial({ color: '#4a3d2c', emissive: '#ffb347' });
-  private readonly headlight = new THREE.MeshStandardMaterial({ color: '#cfd4d8', emissive: '#fff1d0' });
-  private readonly beamMaterial: THREE.MeshBasicMaterial;
-  private readonly roadTexture: THREE.CanvasTexture;
-  private readonly roadMaterial: THREE.MeshStandardMaterial;
+  private readonly plazaGlass = new THREE.MeshStandardMaterial({ color: '#53482f', emissive: '#ffd58a' });
 
-  private readonly lampLights: [THREE.PointLight, THREE.PointLight];
-  private readonly sweepLight = new THREE.PointLight('#ffeccc', 0, 11, 1.4);
+  private readonly lampLights = [new THREE.PointLight('#ffa23c', 0, 14, 1.2), new THREE.PointLight('#ffa23c', 0, 14, 1.2)];
   private readonly rainStreaks: THREE.LineSegments;
   private readonly rainUniforms = { uTime: { value: 0 }, uAmount: { value: 0 }, uDrift: { value: 0 } };
 
-  constructor() {
-    this.group.add(this.world);
+  constructor(private readonly route: Route42E) {
+    this.group.add(this.sway);
+    this.sway.add(this.turn);
+    this.turn.add(this.content);
 
-    const sag = new THREE.QuadraticBezierCurve3(
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(0, -0.75, 6),
-      new THREE.Vector3(0, 0, 12),
+    const pavementBase = new THREE.Mesh(
+      new THREE.PlaneGeometry(700, 700).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: '#837a6e', roughness: 0.96 }),
     );
-    this.wire = new THREE.TubeGeometry(sag, 14, 0.014, 4);
+    pavementBase.position.y = ROAD - 0.05;
+    this.sway.add(pavementBase);
 
-    this.signs = [
-      ['SARI-SARI', '#f2e3c2', '#9c3524'],
-      ['PHARMACY', '#e8f1ea', '#23704a'],
-      ['LECHON', '#f4c95d', '#5a2415'],
-      ['LOAD HERE', '#d8e6f5', '#244a7c'],
-      ['CARENDERIA', '#f6ded2', '#7a2f2a'],
-      ['PAWNSHOP', '#ffd75e', '#1d2f55'],
-    ].map(([text, background, ink]) => {
-      const map = canvasTexture(256, 64, (ctx) => {
-        ctx.fillStyle = background!;
-        ctx.fillRect(0, 0, 256, 64);
-        ctx.fillStyle = ink!;
-        ctx.font = '800 32px system-ui, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(text!, 128, 34, 236);
-      });
-      return new THREE.MeshStandardMaterial({ map, emissive: '#ffffff', emissiveMap: map, emissiveIntensity: 0 });
-    });
-
-    this.roadTexture = canvasTexture(256, 512, (ctx) => {
-      ctx.fillStyle = '#55504c';
-      ctx.fillRect(0, 0, 256, 512);
-      for (let i = 0; i < 3000; i++) {
-        ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.14)';
-        ctx.fillRect(Math.random() * 256, Math.random() * 512, 3, 3);
-      }
-      ctx.fillStyle = '#d8cfae';
-      ctx.fillRect(124, 40, 5, 220);
-      ctx.fillStyle = '#c9a23c';
-      ctx.fillRect(18, 0, 5, 512);
-    });
-    this.roadTexture.wrapS = this.roadTexture.wrapT = THREE.RepeatWrapping;
-    this.roadTexture.repeat.set(1, 30);
-    this.roadMaterial = new THREE.MeshStandardMaterial({ map: this.roadTexture, roughness: 0.9 });
-    this.beamMaterial = new THREE.MeshBasicMaterial({
-      map: beamTexture(),
-      color: '#ffe9bd',
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      opacity: 0,
-    });
-
-    this.buildGround();
-
-    for (let i = 0; i < CHUNKS; i++) {
-      const chunk: Chunk = { group: new THREE.Group(), occluders: [], lamps: [6, 18] };
-      chunk.group.position.z = BEHIND - (i + 1) * CHUNK;
-      this.populate(chunk);
-      this.world.add(chunk.group);
-      this.chunks.push(chunk);
+    for (const building of route.buildings) {
+      const key = `${Math.floor(building.x / HASH_CELL)},${Math.floor(building.z / HASH_CELL)}`;
+      let cell = this.buildingGrid.get(key);
+      if (!cell) this.buildingGrid.set(key, (cell = []));
+      cell.push(building);
     }
 
-    for (let i = 0; i < 4; i++) this.vehicles.push(this.buildVehicle(i));
+    this.road = new RoadRibbon(this.content, route);
+    this.landmarks = new Landmarks(this.content, route);
 
-    this.lampLights = [new THREE.PointLight('#ffa23c', 0, 14, 1.2), new THREE.PointLight('#ffa23c', 0, 14, 1.2)];
-    this.group.add(...this.lampLights, this.sweepLight);
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    const cylinder = new THREE.CylinderGeometry(1, 1, 1, 9);
+    const blob = new THREE.IcosahedronGeometry(1, 2);
+    const frond = new THREE.SphereGeometry(1, 8, 6).translate(0, 0, 0.92);
+    const sag = new THREE.TubeGeometry(
+      new THREE.QuadraticBezierCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -0.75, 0.5), new THREE.Vector3(0, 0, 1)),
+      10,
+      0.014,
+      3,
+    );
+    const matte = (color: string, roughness = 0.9, metalness = 0) =>
+      new THREE.MeshStandardMaterial({ color, roughness, metalness });
+    const white = matte('#ffffff', 0.85);
+    const concrete = matte('#9b958c', 0.95);
+    const metal = matte('#4a4744', 0.7, 0.3);
+    const shadowed = { castShadow: true };
+    const pool = (geometry: THREE.BufferGeometry, material: THREE.Material, capacity: number, options = {}) =>
+      new InstancePool(this.content, geometry, material, capacity, options);
 
+    this.walls = [
+      pool(box, facadeMaterial('shopfront'), 2200, shadowed),
+      pool(box, facadeMaterial('midrise'), 900, shadowed),
+      pool(box, facadeMaterial('glass'), 500, shadowed),
+    ];
+    this.parapets = pool(box, concrete, 3000, shadowed);
+    this.storefronts = pool(box, matte('#2f2a27', 0.5, 0.2), 700);
+    this.awnings = pool(box, white, 700, shadowed);
+    this.signs = this.signMaterials.map((material) => pool(box, material, 140));
+    this.trunks = pool(cylinder, matte('#5a4534', 1), 500, shadowed);
+    this.canopies = pool(blob, white, 2600, shadowed);
+    this.fronds = pool(frond, white, 1400, shadowed);
+    this.poles = pool(cylinder, concrete, 160, shadowed);
+    this.bars = pool(box, metal, 900, shadowed);
+    this.wires = pool(sag, metal, 320, shadowed);
+    this.lampGlows = pool(box, this.lampGlass, 100);
+    this.plazaGlows = pool(blob, this.plazaGlass, 300);
+    this.shedRoofs = pool(box, matte('#2f6f78', 0.6), 20, shadowed);
+
+    this.group.add(...this.lampLights);
     this.rainStreaks = this.buildRain();
     this.group.add(this.rainStreaks);
   }
 
-  update(dt: number, elapsed: number, physics: JeepPhysics, look: CityLook): void {
-    const travel = physics.speed * dt;
-    for (const chunk of this.chunks) {
-      chunk.group.position.z += travel;
-      if (chunk.group.position.z > BEHIND) {
-        chunk.group.position.z -= CHUNK * CHUNKS;
-        this.populate(chunk);
-      }
+  update(elapsed: number, physics: JeepPhysics, look: CityLook): void {
+    const jeep = physics.pose;
+    Object.assign(this.jeep, jeep);
+    if (Number.isNaN(this.builtAt) || Math.abs(this.route.delta(this.builtAt, physics.s)) > REBUILD_EVERY) {
+      this.rebuild(physics.s);
     }
-    this.roadTexture.offset.y = (physics.distance / (240 / this.roadTexture.repeat.y)) % 1;
 
-    // The cabin is static, so the street carries the suspension motion and bends.
-    this.world.position.y = -physics.heave;
-    this.world.rotation.set(-physics.pitch * 0.5, physics.curve * 0.03, -physics.roll * 0.7);
+    // The cabin is static, so the world turns, slides and bounces around it.
+    this.sway.position.y = -physics.heave;
+    this.sway.rotation.set(-physics.pitch * 0.5, 0, -physics.roll * 0.7);
+    this.turn.rotation.y = jeep.heading;
+    this.content.position.set(this.origin.x - jeep.x, 0, this.origin.y - jeep.z);
 
     facadeUniforms.uWindowGlow.value = look.windowGlow;
-    for (const sign of this.signs) sign.emissiveIntensity = look.windowGlow * 0.28;
-    this.lampGlass.emissiveIntensity = look.streetlight * 5;
-    this.headlight.emissiveIntensity = 0.3 + look.streetlight * 6;
-    this.beamMaterial.opacity = look.streetlight * 0.4;
-    this.roadMaterial.roughness = 0.9 - look.rain * 0.68;
-    this.roadMaterial.metalness = look.rain * 0.35;
-
-    this.updateVehicles(dt, physics.speed);
-    this.updateLights(look);
+    for (const material of this.signMaterials) material.emissiveIntensity = look.windowGlow * 0.55;
+    for (const material of this.landmarks.signs) material.emissiveIntensity = 0.05 + look.windowGlow * 0.5;
+    this.lampGlass.emissiveIntensity = look.streetlight * 6;
+    this.plazaGlass.emissiveIntensity = 0.1 + look.streetlight * 3;
+    this.road.setWetness(look.rain);
+    this.updateLamps(look);
 
     this.rainUniforms.uTime.value = elapsed;
     this.rainUniforms.uAmount.value = look.rain;
@@ -235,282 +180,352 @@ export class CityStreamer {
     this.rainStreaks.visible = look.rain > 0.01;
   }
 
-  /** Fraction of the kerb-side windows currently shaded from the sun, 0..1. */
+  /** Forces a full rebuild on the next frame (after a route jump). */
+  invalidate(): void {
+    this.builtAt = Number.NaN;
+  }
+
+  /** Cabin-space point of a world position. */
+  toCabin(x: number, z: number, out: THREE.Vector3): THREE.Vector3 {
+    const dx = x - this.jeep.x;
+    const dz = z - this.jeep.z;
+    const cos = Math.cos(this.jeep.heading);
+    const sin = Math.sin(this.jeep.heading);
+    return out.set(dx * cos + dz * sin, 0, -dx * sin + dz * cos);
+  }
+
+  /** Fraction of the cabin currently shaded from the sun by the street, 0..1. */
   sunOcclusion(sunDir: THREE.Vector3): number {
+    const { x, z, heading } = this.jeep;
+    const cos = Math.cos(heading);
+    const sin = Math.sin(heading);
+    const dirX = sunDir.x * cos - sunDir.z * sin;
+    const dirZ = sunDir.x * sin + sunDir.z * cos;
+    // Sample along the windows, on whichever side faces the sun.
+    const side = sunDir.x >= 0 ? 1 : -1;
     let total = 0;
     const samples = [-1.3, 0, 1.3];
-    for (const sampleZ of samples) {
+    for (const along of samples) {
+      const px = side * 1;
+      const ox = x + px * cos - along * sin;
+      const oz = z + px * sin + along * cos;
       let shade = 0;
-      for (const chunk of this.chunks) {
-        const offset = chunk.group.position.z;
-        if (offset > 40 || offset < -70) continue;
-        for (const o of chunk.occluders) {
-          if (o.density > shade && rayHitsBox(1, 1.45, sampleZ, sunDir, o, offset)) shade = o.density;
-        }
+      for (const o of this.occluders) {
+        if (o.density > shade && rayHits(o, ox, 1.45, oz, dirX, sunDir.y, dirZ)) shade = o.density;
+        if (shade >= 1) break;
       }
       total += shade;
     }
     return total / samples.length;
   }
 
-  // --- construction ------------------------------------------------------------
+  // --- streaming ---------------------------------------------------------------
 
-  private block(
-    parent: THREE.Object3D,
-    material: THREE.Material,
-    x: number,
-    y: number,
-    z: number,
-    sx: number,
-    sy: number,
-    sz: number,
-    castShadow = true,
-  ): THREE.Mesh {
-    const mesh = new THREE.Mesh(this.unitBox, material);
-    mesh.position.set(x, y, z);
-    mesh.scale.set(sx, sy, sz);
-    mesh.castShadow = castShadow;
-    parent.add(mesh);
-    return mesh;
+  private rebuild(s: number): void {
+    this.builtAt = s;
+    const jeep = this.route.pose(s, this.pose);
+    this.origin.set(jeep.x, jeep.z);
+    const jx = jeep.x;
+    const jz = jeep.z;
+    this.route.pose(s + 45, this.pose);
+    const cx = this.pose.x;
+    const cz = this.pose.z;
+
+    this.occluders = [];
+    this.lamps = [];
+    const pools = [
+      ...this.walls,
+      this.parapets,
+      this.storefronts,
+      this.awnings,
+      ...this.signs,
+      this.trunks,
+      this.canopies,
+      this.fronds,
+      this.poles,
+      this.bars,
+      this.wires,
+      this.lampGlows,
+      this.plazaGlows,
+      this.shedRoofs,
+    ];
+    for (const p of pools) p.begin();
+
+    this.road.rebuild(s, jx, jz);
+    this.streamBuildings(cx, cz, jx, jz);
+    this.streamRoadside(s, jx, jz);
+    this.landmarks.rebuild(jx, jz, jx, jz, this.occluders);
+
+    for (const p of pools) p.commit();
   }
 
-  private post(parent: THREE.Object3D, material: THREE.Material, x: number, z: number, radius: number, height: number): void {
-    const mesh = new THREE.Mesh(this.cylinder, material);
-    mesh.position.set(x, ROAD + height / 2, z);
-    mesh.scale.set(radius, height, radius);
-    mesh.castShadow = true;
-    parent.add(mesh);
-  }
-
-  private populate(chunk: Chunk): void {
-    const { group, occluders } = chunk;
-    group.clear();
-    occluders.length = 0;
-
-    const overpass = Math.random() < 0.14;
-
-    for (const side of [1, -1] as const) {
-      // The sun side (+X) is set back and mostly low-rise, so shade arrives as sweeps.
-      const sunSide = side > 0;
-      const frontage = sunSide ? 11 : -11.5;
-      let z = 0;
-      while (z < CHUNK - 1) {
-        const width = Math.min(CHUNK - z, randRange(3.5, 7.5));
-        const roll = Math.random();
-        if (roll < (sunSide ? 0.3 : 0.17)) {
-          // A gap in the frontage: open sky, sometimes with a tree.
-          if (Math.random() < 0.5) this.tree(chunk, side * randRange(8.5, 11), z + width / 2, randRange(0.8, 1.15));
-        } else {
-          const midrise = roll > (sunSide ? 0.9 : 0.8);
-          const height = midrise ? randRange(6.5, 12.5) : sunSide ? randRange(2.5, 3.8) : randRange(2.8, 4.4);
-          const depth = randRange(3.5, 5.5);
-          const x = frontage + side * (depth / 2 + randRange(0, 0.8));
-          this.building(chunk, side, x, z + width / 2, width - randRange(0.15, 0.8), height, depth, midrise);
+  private nearbyBuildings(x: number, z: number, radius: number, visit: (b: BuildingPrism) => void): void {
+    for (let i = Math.floor((x - radius) / HASH_CELL); i <= Math.floor((x + radius) / HASH_CELL); i++) {
+      for (let j = Math.floor((z - radius) / HASH_CELL); j <= Math.floor((z + radius) / HASH_CELL); j++) {
+        for (const b of this.buildingGrid.get(`${i},${j}`) ?? []) {
+          if ((b.x - x) ** 2 + (b.z - z) ** 2 < radius * radius) visit(b);
         }
-        z += width;
-      }
-
-      // Taller blocks dissolving into the haze.
-      for (let i = 0; i < 2; i++) {
-        const height = sunSide ? randRange(5, 10) : randRange(8, 24);
-        this.block(
-          group,
-          pick(this.facades),
-          side * randRange(30, 48),
-          ROAD + height / 2,
-          randRange(0, CHUNK),
-          randRange(5, 9),
-          height,
-          randRange(5, 10),
-          false,
-        );
       }
     }
+  }
 
-    // Street trees on the kerb.
-    const trees = Math.floor(randRange(0.4, 2.5));
-    for (let i = 0; i < trees; i++) this.tree(chunk, randRange(5.2, 7), randRange(1, CHUNK - 1), randRange(0.65, 1));
-    if (Math.random() < 0.7) this.tree(chunk, randRange(-9.5, -8), randRange(1, CHUNK - 1), randRange(0.9, 1.3));
+  private streamBuildings(cx: number, cz: number, jx: number, jz: number): void {
+    // Nearest first, so a full pool drops only the far ones.
+    const found: BuildingPrism[] = [];
+    this.nearbyBuildings(cx, cz, BUILDING_RADIUS, (b) => found.push(b));
+    found.sort((a, b) => (a.x - jx) ** 2 + (a.z - jz) ** 2 - ((b.x - jx) ** 2 + (b.z - jz) ** 2));
+    for (const b of found) this.building(b, Math.hypot(b.x - jx, b.z - jz));
+  }
 
-    // Utility poles and their sagging lines.
-    for (const z of [0, 12]) {
-      this.post(group, this.concrete, 3.7, z, 0.11, 7.4);
-      occluders.push({ x: 3.7, y: ROAD + 3.7, z, hx: 0.14, hy: 3.7, hz: 0.14, density: 0.5 });
-      this.block(group, this.metal, 3.7, ROAD + 6.9, z, 1.5, 0.09, 0.09);
-      this.block(group, this.metal, 3.7, ROAD + 6.3, z, 1.0, 0.08, 0.08);
-      for (const [dx, y] of [[-0.68, 6.95], [0.68, 6.95], [-0.45, 6.35], [0.1, 5.5], [0.14, 5.25]] as const) {
-        const wire = new THREE.Mesh(this.wire, this.metal);
-        wire.position.set(3.7 + dx, ROAD + y, z);
-        wire.scale.y = randRange(0.7, 1.35);
-        wire.castShadow = true;
-        group.add(wire);
+  private building(b: BuildingPrism, distance: number): void {
+    const ox = this.origin.x;
+    const oz = this.origin.y;
+    const seed = Math.round(b.x * 3 + b.z * 7);
+    const kind = clamp(b.kind, 0, 2);
+    const palette = FACADE_COLORS[kind]!;
+    const color = palette[Math.floor(hash(seed, 1) * palette.length)]!;
+    this.walls[kind]!.add(b.x - ox, ROAD + b.h / 2, b.z - oz, b.w, b.h, b.d, b.rot, color);
+    this.parapets.add(b.x - ox, ROAD + b.h + 0.12, b.z - oz, b.w + 0.15, 0.24, b.d + 0.15, b.rot);
+    if (kind === 2 && b.h > 25) {
+      this.parapets.add(b.x - ox, ROAD + b.h + 1.4, b.z - oz, b.w * 0.45, 2.4, b.d * 0.45, b.rot);
+    }
+    if (distance < 110) this.occluders.push(occluder(b.x, b.z, b.w, b.d, b.rot, ROAD, ROAD + b.h));
+    if (kind !== 2 && distance < 100 && b.h > 3.4) this.shopfront(b, seed);
+  }
+
+  /** Awning, sign and dark ground floor on whichever face looks onto a road. */
+  private shopfront(b: BuildingPrism, seed: number): void {
+    const cos = Math.cos(b.rot);
+    const sin = Math.sin(b.rot);
+    // Outward normals and lengths of the four faces.
+    const faces: [number, number, number, number][] = [
+      [cos, -sin, b.w / 2, b.d],
+      [-cos, sin, b.w / 2, b.d],
+      [sin, cos, b.d / 2, b.w],
+      [-sin, -cos, b.d / 2, b.w],
+    ];
+    for (const [nx, nz, depth, width] of faces) {
+      const fx = b.x + nx * depth;
+      const fz = b.z + nz * depth;
+      if (width < 3 || this.route.isClearOfRoad(fx + nx * 5.5, fz + nz * 5.5, 6)) continue;
+      const yaw = Math.atan2(nx, nz);
+      const x = fx - this.origin.x;
+      const z = fz - this.origin.y;
+      this.storefronts.add(x + nx * 0.03, ROAD + 1.15, z + nz * 0.03, width * 0.72, 2.1, 0.06, yaw);
+      if (hash(seed, 2) < 0.78) {
+        const color = AWNING_COLORS[Math.floor(hash(seed, 3) * AWNING_COLORS.length)]!;
+        this.awnings.add(x + nx * 0.45, ROAD + 2.45, z + nz * 0.45, width * 0.86, 0.08, 1.0, yaw, color, 0.22);
       }
-    }
-
-    // Street lamps, one per side per chunk.
-    for (const [x, z] of [[4.3, chunk.lamps[0]], [-7.4, chunk.lamps[1]]] as const) {
-      const inward = x > 0 ? -1 : 1;
-      this.post(group, this.metal, x, z, 0.07, 6);
-      this.block(group, this.metal, x + inward * 0.6, ROAD + 5.95, z, 1.25, 0.08, 0.08);
-      this.block(group, this.lampGlass, x + inward * 1.2, ROAD + 5.86, z, 0.42, 0.12, 0.22, false);
-    }
-
-    if (overpass) {
-      const z = randRange(6, 18);
-      this.block(group, this.concrete, -2, ROAD + 6.1, z, 17, 0.7, 2.6);
-      this.block(group, this.concrete, -2, ROAD + 6.8, z - 1.25, 17, 0.75, 0.1);
-      this.block(group, this.concrete, -2, ROAD + 6.8, z + 1.25, 17, 0.75, 0.1);
-      this.post(group, this.concrete, 5.2, z, 0.55, 5.8);
-      this.post(group, this.concrete, -8.6, z, 0.55, 5.8);
-      occluders.push({ x: -2, y: ROAD + 6.4, z, hx: 8.5, hy: 0.7, hz: 1.3, density: 1 });
-      occluders.push({ x: 5.2, y: ROAD + 2.9, z, hx: 0.55, hy: 2.9, hz: 0.55, density: 1 });
+      if (hash(seed, 4) < 0.65) {
+        const sign = this.signs[Math.floor(hash(seed, 5) * this.signs.length)]!;
+        sign.add(x + nx * 0.08, ROAD + 2.95, z + nz * 0.08, Math.min(width * 0.8, 3.4), 0.55, 0.08, yaw);
+      }
+      return;
     }
   }
 
-  private building(
-    chunk: Chunk,
-    side: 1 | -1,
-    x: number,
-    z: number,
-    width: number,
-    height: number,
-    depth: number,
-    midrise: boolean,
-  ): void {
-    const { group, occluders } = chunk;
-    this.block(group, pick(this.facades), x, ROAD + height / 2, z, depth, height, width);
-    occluders.push({ x, y: ROAD + height / 2, z, hx: depth / 2, hy: height / 2, hz: width / 2, density: 1 });
-
-    const face = x - (side * depth) / 2;
-    // Parapet, rooftop tank, and a ground-floor shopfront.
-    this.block(group, this.concrete, x, ROAD + height + 0.12, z, depth + 0.1, 0.24, width + 0.1);
-    if (Math.random() < 0.45) {
-      const tank = new THREE.Mesh(this.cylinder, this.metal);
-      tank.position.set(x, ROAD + height + 0.75, z + randRange(-width / 4, width / 4));
-      tank.scale.set(0.45, 0.9, 0.45);
-      tank.castShadow = true;
-      group.add(tank);
-    }
-    if (!midrise || Math.random() < 0.5) {
-      const awning = this.block(group, pick(this.awnings), face - side * 0.45, ROAD + 2.45, z, 1.0, 0.08, width * 0.86);
-      awning.rotation.z = side * 0.22;
-      const sign = this.block(group, pick(this.signs), face - side * 0.07, ROAD + 2.95, z, 0.08, 0.55, Math.min(width * 0.8, 3.2), false);
-      sign.rotation.y = 0;
-      this.block(group, this.metal, face - side * 0.02, ROAD + 1.15, z, 0.05, 2.1, width * 0.7, false);
-    }
-  }
-
-  private tree(chunk: Chunk, x: number, z: number, scale: number): void {
-    const height = 3.1 * scale;
-    this.post(chunk.group, this.trunk, x, z, 0.12 * scale, height);
-    const material = pick(this.leaves);
-    for (let i = 0; i < 9; i++) {
-      const mesh = new THREE.Mesh(this.canopy, material);
-      mesh.position.set(
-        x + randRange(-1, 1) * scale,
-        ROAD + height + randRange(-0.2, 1.1) * scale,
-        z + randRange(-1.2, 1.2) * scale,
-      );
-      mesh.scale.set(randRange(0.45, 0.95) * scale, randRange(0.35, 0.65) * scale, randRange(0.45, 0.95) * scale);
-      mesh.castShadow = true;
-      chunk.group.add(mesh);
-    }
-    chunk.occluders.push({ x, y: ROAD + height + 0.5 * scale, z, hx: 1.3 * scale, hy: 0.9 * scale, hz: 1.5 * scale, density: 0.68 });
-  }
-
-  private buildGround(): void {
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(11, 240), this.roadMaterial);
-    road.rotation.x = -Math.PI / 2;
-    road.position.set(-2.6, ROAD, -40);
-    road.receiveShadow = true;
-
-    const pavement = new THREE.MeshStandardMaterial({ color: '#8e857a', roughness: 0.95 });
-    const kerb = new THREE.Mesh(new THREE.PlaneGeometry(40, 240), pavement);
-    kerb.rotation.x = -Math.PI / 2;
-    kerb.position.set(22.9, ROAD + 0.02, -40);
-    const farKerb = kerb.clone();
-    farKerb.position.x = -28.1;
-    this.world.add(road, kerb, farKerb);
-  }
-
-  private buildVehicle(index: number): Vehicle {
-    const group = new THREE.Group();
-    const paint = new THREE.MeshStandardMaterial({
-      color: pick(['#d9d4c7', '#8a2f2a', '#2f4a6b', '#c49134', '#4a5a50']),
-      roughness: 0.35,
-      metalness: 0.3,
+  private occupied(x: number, z: number, radius: number): boolean {
+    let hit = false;
+    this.nearbyBuildings(x, z, radius + 30, (b) => {
+      if (!hit && Math.hypot(b.x - x, b.z - z) < radius + Math.min(b.w, b.d) / 2) hit = true;
     });
-    const body = new THREE.Mesh(new RoundedBoxGeometry(1.7, 0.75, 3.6, 3, 0.25), paint);
-    body.position.y = 0.65;
-    const cab = new THREE.Mesh(new RoundedBoxGeometry(1.55, 0.7, 2.0, 3, 0.28), paint);
-    cab.position.set(0, 1.28, -0.35);
-    body.castShadow = cab.castShadow = true;
-    group.add(body, cab);
-    this.block(group, this.metal, 0, 1.36, -0.35, 1.58, 0.36, 1.7, false);
-    for (const x of [-0.8, 0.8]) {
-      for (const z of [-1.2, 1.2]) {
-        const wheel = new THREE.Mesh(this.cylinder, this.metal);
-        wheel.position.set(x, 0.32, z);
-        wheel.rotation.z = Math.PI / 2;
-        wheel.scale.set(0.32, 0.2, 0.32);
-        group.add(wheel);
-      }
-    }
-    for (const x of [-0.55, 0.55]) this.block(group, this.headlight, x, 0.68, 1.8, 0.3, 0.16, 0.06, false);
-    const beam = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 9), this.beamMaterial);
-    beam.rotation.x = -Math.PI / 2;
-    beam.position.set(0, 0.04, 6.2);
-    group.add(beam);
-
-    group.position.set(-3.7, ROAD, -40 - index * 45);
-    this.world.add(group);
-    return { group, speed: randRange(5, 9), wait: 0 };
+    return hit;
   }
 
-  private updateVehicles(dt: number, jeepSpeed: number): void {
-    for (const vehicle of this.vehicles) {
-      if (vehicle.wait > 0) {
-        vehicle.wait -= dt;
-        vehicle.group.visible = false;
-        continue;
+  private streamRoadside(s: number, jx: number, jz: number): void {
+    const first = Math.floor(s / STATION) - STATIONS_BEHIND;
+    const total = Math.floor(this.route.length / STATION);
+    const campus = this.route.data.features.find((f) => f.type === 'upcebu');
+
+    for (let n = first; n <= first + STATIONS_BEHIND + STATIONS_AHEAD; n++) {
+      const k = ((n % total) + total) % total;
+      const at = k * STATION;
+      const district = this.route.districtAt(at);
+      const junction = this.road.nearJunction(at, 8);
+      this.route.pose(at, this.pose);
+      const onCampus = campus !== undefined && Math.hypot(this.pose.x - campus.x, this.pose.z - campus.z) < 150;
+      const near = Math.hypot(this.pose.x - jx, this.pose.z - jz) < 110;
+
+      for (const side of [1, -1] as const) {
+        const kerb = side > 0 ? LATERAL.sidewalkRight : LATERAL.sidewalkLeft;
+        if (!junction) this.infill(k, side, district, kerb, onCampus, near);
       }
-      vehicle.group.visible = true;
-      vehicle.group.position.z += (jeepSpeed + vehicle.speed) * dt;
-      if (vehicle.group.position.z > 50) {
-        vehicle.group.position.z = -140;
-        vehicle.group.position.x = randRange(-4.4, -3.4);
-        vehicle.speed = randRange(4, 10);
-        vehicle.wait = randRange(1, 11);
+
+      if (district === 'itpark') {
+        // Salinas Drive: palms in step along both kerbs, lit from below at night.
+        if (!junction) {
+          for (const lateral of [LATERAL.sidewalkRight - 0.35, LATERAL.sidewalkLeft + 0.35]) {
+            this.route.offset(at + 2, lateral, this.pose2);
+            // Fronds on the opening stretch are too sparse to count against the sun.
+            const shades = near && !(lateral > 0 && at < SUNLIT_START);
+            this.palm(this.pose2.x, this.pose2.z, 1.05, k + Math.round(lateral), shades);
+            this.plazaGlows.add(this.pose2.x - this.origin.x, ROAD + 0.35, this.pose2.z - this.origin.y, 0.12, 0.12, 0.12);
+          }
+        }
+      } else if (k % 3 === 0) {
+        this.utilityPole(at, near);
       }
+
+      if (k % 4 === 1) this.streetLamp(at, 1);
+      if (k % 4 === 3) this.streetLamp(at, -1);
+    }
+
+    for (const mark of this.route.landmarks) {
+      const d = this.route.delta(s, mark.s);
+      if (d > -90 && d < 200) this.stopShed(mark.s + 16);
     }
   }
 
-  private updateLights(look: CityLook): void {
-    // Each light rides the lamp nearest the cabin; its range is shorter than the lamp spacing.
-    for (let side = 0; side < 2; side++) {
-      let nearest = Infinity;
-      for (const chunk of this.chunks) {
-        const z = chunk.group.position.z + chunk.lamps[side]!;
-        if (Math.abs(z) < Math.abs(nearest)) nearest = z;
+  /** Fills frontage that OpenStreetMap has not mapped, the same way every visit. */
+  private infill(k: number, side: 1 | -1, district: District, kerb: number, onCampus: boolean, near: boolean): void {
+    const at = k * STATION + 3;
+    const roll = hash(k, side, 1);
+    const jitter = hash(k, side, 2);
+    const depth = 4 + hash(k, side, 3) * 2.5;
+    const setback = district === 'itpark' ? 10 : 0.6 + jitter * 1.6;
+    this.route.offset(at, kerb + side * (setback + depth / 2), this.pose2);
+    const { x, z, heading } = this.pose2;
+
+    if (onCampus) {
+      if (roll < 0.8 && !this.occupied(x, z, 3)) this.acacia(x, z, 1.1 + jitter * 0.5, k * 2 + side, near);
+      return;
+    }
+    if (this.occupied(x, z, 4.2)) return;
+    if (this.route.data.features.some((f) => Math.hypot(x - f.x, z - f.z) < (FORECOURT[f.type] ?? 0))) return;
+
+    const shopChance: Record<District, number> = {
+      itpark: 0.3,
+      uptown: 0.5,
+      capitol: 0.5,
+      banawa: 0.72,
+      labangon: 0.72,
+      south_highway: 0.62,
+      tabunok: 0.66,
+      talisay: 0.46,
+    };
+
+    if (roll < shopChance[district]) {
+      const width = 6 + jitter * 1.6;
+      let h = 3.2 + hash(k, side, 4) * 4;
+      let kind = 0;
+      if (district === 'itpark') {
+        if (k % 3 !== 0 || (side > 0 && at < SUNLIT_START)) return;
+        h = 24 + hash(k, side, 4) * 30;
+        kind = 2;
+      } else if ((district === 'uptown' || district === 'capitol') && hash(k, side, 5) < 0.3) {
+        h += 6;
+        kind = 1;
       }
-      const light = this.lampLights[side]!;
-      light.position.set(side === 0 ? 2.5 : -2.6, 2.9, nearest);
-      const fade = clamp(1 - Math.abs(nearest) / 12, 0, 1);
+      const w = kind === 2 ? 13 : depth;
+      const length = kind === 2 ? 13 : width;
+      if (!this.route.isClearOfRoad(x, z, ROAD_CLEAR + Math.max(w, length) * 0.5)) return;
+      this.building({ x, z, w, d: length, rot: -heading, h, kind }, Math.hypot(x - this.origin.x, z - this.origin.y));
+    } else if (roll < 0.9 && this.route.isClearOfRoad(x, z, ROAD_CLEAR + 1)) {
+      const shades = near && !(district === 'itpark' && side > 0 && at < SUNLIT_START);
+      if (district === 'itpark' || (district === 'talisay' && jitter < 0.4)) this.palm(x, z, 0.9 + jitter * 0.3, k, shades);
+      else this.acacia(x, z, 0.75 + jitter * 0.45, k * 2 + side, near);
+    }
+  }
+
+  private trunk(x: number, z: number, radius: number, height: number): void {
+    this.trunks.add(x - this.origin.x, ROAD + height / 2, z - this.origin.y, radius, height, radius);
+  }
+
+  private acacia(x: number, z: number, scale: number, seed: number, near: boolean): void {
+    const height = 3.1 * scale;
+    this.trunk(x, z, 0.14 * scale, height);
+    const color = LEAF_COLORS[Math.floor(hash(seed, 9) * LEAF_COLORS.length)]!;
+    for (let i = 0; i < 6; i++) {
+      this.canopies.add(
+        x - this.origin.x + (hash(seed, i, 1) - 0.5) * 2.6 * scale,
+        ROAD + height + (hash(seed, i, 2) - 0.15) * 1.1 * scale,
+        z - this.origin.y + (hash(seed, i, 3) - 0.5) * 2.6 * scale,
+        (0.7 + hash(seed, i, 4) * 0.6) * scale,
+        (0.45 + hash(seed, i, 5) * 0.3) * scale,
+        (0.7 + hash(seed, i, 6) * 0.6) * scale,
+        0,
+        color,
+      );
+    }
+    if (near) this.occluders.push(occluder(x, z, 2.8 * scale, 2.8 * scale, 0, ROAD + height - 0.3, ROAD + height + 1.3 * scale, 0.7));
+  }
+
+  private palm(x: number, z: number, scale: number, seed: number, near: boolean): void {
+    const height = 5.4 * scale;
+    this.trunk(x, z, 0.11 * scale, height);
+    const color = LEAF_COLORS[Math.floor(hash(seed, 11) * LEAF_COLORS.length)]!;
+    for (let i = 0; i < 8; i++) {
+      const yaw = (i / 8) * Math.PI * 2 + hash(seed, i);
+      this.fronds.add(x - this.origin.x, ROAD + height, z - this.origin.y, 0.28 * scale, 0.05, 1.15 * scale, yaw, color, 0.12 + hash(seed, i, 2) * 0.4);
+    }
+    if (near) this.occluders.push(occluder(x, z, 2.4 * scale, 2.4 * scale, 0, ROAD + height - 0.7, ROAD + height + 0.4, 0.5));
+  }
+
+  private utilityPole(at: number, near: boolean): void {
+    const lateral = LATERAL.sidewalkRight - 0.2;
+    const here = this.route.offset(at, lateral, this.pose2);
+    const x = here.x - this.origin.x;
+    const z = here.z - this.origin.y;
+    const yaw = Math.PI - here.heading;
+    this.poles.add(x, ROAD + 3.7, z, 0.11, 7.4, 0.11);
+    this.bars.add(x, ROAD + 6.9, z, 1.5, 0.09, 0.09, yaw);
+    this.bars.add(x, ROAD + 6.3, z, 1.0, 0.08, 0.08, yaw);
+    if (near) this.occluders.push(occluder(here.x, here.z, 0.26, 0.26, 0, ROAD, ROAD + 7.4, 0.5));
+
+    const next = this.route.offset(at + STATION * 3, lateral, this.pose);
+    const dx = next.x - here.x;
+    const dz = next.z - here.z;
+    const span = Math.hypot(dx, dz);
+    if (span > 40) return;
+    const across = Math.cos(yaw);
+    const along = -Math.sin(yaw);
+    for (const [offset, height] of [[-0.68, 6.95], [0.68, 6.95], [-0.45, 6.35], [0.12, 5.45]] as const) {
+      this.wires.add(x + across * offset, ROAD + height, z + along * offset, 1, 1, span, Math.atan2(dx, dz));
+    }
+  }
+
+  private streetLamp(at: number, side: 1 | -1): void {
+    const lateral = side > 0 ? LATERAL.roadRight + 0.45 : LATERAL.roadLeft - 0.45;
+    const base = this.route.offset(at + 4, lateral, this.pose2);
+    const x = base.x - this.origin.x;
+    const z = base.z - this.origin.y;
+    // Unit vector from the post back over the road.
+    const ix = -side * Math.cos(base.heading);
+    const iz = -side * Math.sin(base.heading);
+    const yaw = -base.heading;
+    this.poles.add(x, ROAD + 3, z, 0.07, 6, 0.07);
+    this.bars.add(x + ix * 0.6, ROAD + 5.95, z + iz * 0.6, 1.25, 0.08, 0.08, yaw);
+    this.lampGlows.add(x + ix * 1.2, ROAD + 5.86, z + iz * 1.2, 0.42, 0.14, 0.24, yaw);
+    this.lamps.push({ x: base.x + ix * 1.2, z: base.z + iz * 1.2, side: side > 0 ? 0 : 1 });
+  }
+
+  /** A waiting shed with a bench, open toward the road. */
+  private stopShed(at: number): void {
+    const base = this.route.offset(at, LATERAL.sidewalkRight - 0.45, this.pose2);
+    const x = base.x - this.origin.x;
+    const z = base.z - this.origin.y;
+    const yaw = Math.PI - base.heading;
+    const fx = Math.sin(base.heading);
+    const fz = -Math.cos(base.heading);
+    for (const along of [-1.6, 1.6]) this.bars.add(x + fx * along, ROAD + 1.3, z + fz * along, 0.09, 2.5, 0.09, yaw);
+    this.shedRoofs.add(x - Math.cos(base.heading) * 0.35, ROAD + 2.6, z - Math.sin(base.heading) * 0.35, 1.5, 0.12, 3.8, yaw);
+    this.bars.add(x, ROAD + 0.55, z, 0.4, 0.08, 2.6, yaw);
+  }
+
+  private updateLamps(look: CityLook): void {
+    // One light per side rides the nearest lamp; its range is under the spacing.
+    const best: [number, number] = [Infinity, Infinity];
+    for (const lamp of this.lamps) {
+      this.toCabin(lamp.x, lamp.z, scratch);
+      const distance = Math.hypot(scratch.x * 0.4, scratch.z);
+      if (distance >= best[lamp.side]) continue;
+      best[lamp.side] = distance;
+      this.lampLights[lamp.side]!.position.set(clamp(scratch.x, -2.6, 2.5), 2.9, scratch.z);
+    }
+    this.lampLights.forEach((light, side) => {
+      const fade = clamp(1 - best[side]! / 14, 0, 1);
       light.intensity = look.streetlight * 15 * fade * fade;
-    }
-
-    let closest: Vehicle | null = null;
-    for (const v of this.vehicles) {
-      if (v.wait > 0) continue;
-      if (!closest || Math.abs(v.group.position.z) < Math.abs(closest.group.position.z)) closest = v;
-    }
-    if (closest) {
-      const z = closest.group.position.z;
-      this.sweepLight.position.set(-2.1, 1.25, z + 1.5);
-      this.sweepLight.intensity = look.streetlight * 9 * clamp(1 - Math.abs(z) / 14, 0, 1);
-    } else {
-      this.sweepLight.intensity = 0;
-    }
+    });
   }
 
   private buildRain(): THREE.LineSegments {
@@ -518,10 +533,9 @@ export class CityStreamer {
     const positions = new Float32Array(count * 6);
     const tail = new Float32Array(count * 2);
     for (let i = 0; i < count; i++) {
-      const side = Math.random() < 0.65 ? 1 : -1;
-      const x = side * randRange(1.35, 8);
-      const y = randRange(0, 6);
-      const z = randRange(-12, 10);
+      const x = pick([1, 1, -1]) * (1.35 + Math.random() * 6.6);
+      const y = Math.random() * 6;
+      const z = -12 + Math.random() * 22;
       positions.set([x, y, z, x, y, z], i * 6);
       tail[i * 2 + 1] = 1;
     }
@@ -562,35 +576,28 @@ export class CityStreamer {
   }
 }
 
-function rayHitsBox(ox: number, oy: number, oz: number, dir: THREE.Vector3, box: Occluder, offsetZ: number): boolean {
+const scratch = new THREE.Vector3();
+
+/** Slab test of a ray against a yawed box. */
+function rayHits(o: Occluder, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): boolean {
+  const px = ox - o.x;
+  const pz = oz - o.z;
+  // Into the box's frame: its +X is (cos, -sin) and +Z is (sin, cos) in (x, z).
+  const lx = px * o.cos - pz * o.sin;
+  const lz = px * o.sin + pz * o.cos;
+  const rx = dx * o.cos - dz * o.sin;
+  const rz = dx * o.sin + dz * o.cos;
+
   let near = 0;
   let far = Infinity;
-  const origin = [ox, oy, oz];
-  const direction = [dir.x, dir.y, dir.z];
-  const center = [box.x, box.y, box.z + offsetZ];
-  const half = [box.hx, box.hy, box.hz];
-  for (let axis = 0; axis < 3; axis++) {
-    const d = direction[axis]! || 1e-6;
-    let t0 = (center[axis]! - half[axis]! - origin[axis]!) / d;
-    let t1 = (center[axis]! + half[axis]! - origin[axis]!) / d;
+  const slab = (origin: number, direction: number, min: number, max: number): boolean => {
+    const d = direction || 1e-6;
+    let t0 = (min - origin) / d;
+    let t1 = (max - origin) / d;
     if (t0 > t1) [t0, t1] = [t1, t0];
     near = Math.max(near, t0);
     far = Math.min(far, t1);
-    if (near > far) return false;
-  }
-  return true;
-}
-
-function beamTexture(): THREE.CanvasTexture {
-  return canvasTexture(64, 256, (ctx) => {
-    const gradient = ctx.createRadialGradient(32, 40, 2, 32, 90, 150);
-    gradient.addColorStop(0, '#ffffff');
-    gradient.addColorStop(0.35, '#6a6a6a');
-    gradient.addColorStop(1, '#000000');
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, 64, 256);
-    ctx.filter = 'blur(8px)';
-    ctx.fillStyle = gradient;
-    ctx.fillRect(10, 10, 44, 236);
-  });
+    return near <= far;
+  };
+  return slab(lx, rx, -o.hx, o.hx) && slab(oy, dy, o.y0, o.y1) && slab(lz, rz, -o.hz, o.hz);
 }

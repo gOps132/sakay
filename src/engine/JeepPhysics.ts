@@ -1,3 +1,4 @@
+import { createRoutePose, type Route42E, type RoutePose } from '../route/Route42E';
 import { Spring, clamp, damp, randRange } from './Spring';
 
 export type RideState = 'CRUISING' | 'SLOWING_FOR_STOP' | 'STOPPED_DOOR_OPEN' | 'ACCELERATING';
@@ -15,6 +16,8 @@ export interface JeepEvents {
   doorClose: () => void;
   lugar: () => void;
   stateChange: (state: RideState) => void;
+  /** The jeep was moved to another part of the route. */
+  warp: () => void;
 }
 
 const MAX_ACCEL = 1.25;
@@ -22,6 +25,10 @@ const MAX_BRAKE = 2.1;
 const WHEELBASE = 3.4;
 const DWELL_SECONDS = 7;
 const MAX_DWELL_SECONDS = 16;
+/** Cornering the passengers would call comfortable, m/s². */
+const CORNER_ACCEL = 1.5;
+const MAX_LATERAL = 2.4;
+const MIN_CORNER_SPEED = 2.8;
 
 /**
  * The ride itself. Cabin axes: +X is the kerb side (right), -Z is forward.
@@ -37,10 +44,14 @@ export class JeepPhysics {
   lateral = 0;
   /** Vertical impulse felt during the latest step (decays quickly). */
   bumpImpulse = 0;
-  /** Gentle signed road curvature, roughly -1..1. */
+  /** Steering input implied by the road, -1..1. */
   curve = 0;
-  /** Metres travelled. */
+  /** Metres travelled since boarding (drives road noise). */
   distance = 0;
+  /** Position along the 42E loop, metres. */
+  s = 0;
+  /** World pose on the route at `s`. */
+  readonly pose: RoutePose = createRoutePose();
   doorOpen = 0;
   lugarRequested = false;
   /** Set by the passenger system while someone is in the doorway. */
@@ -68,10 +79,15 @@ export class JeepPhysics {
     doorClose: [],
     lugar: [],
     stateChange: [],
+    warp: [],
   };
 
-  constructor(private readonly tuning: JeepTuning) {
-    this.speed = tuning.cruiseSpeed / 3.6;
+  constructor(
+    private readonly tuning: JeepTuning,
+    private readonly route: Route42E,
+  ) {
+    route.pose(0, this.pose);
+    this.speed = Math.min(tuning.cruiseSpeed / 3.6, this.cornerLimit());
   }
 
   get speedKmh(): number {
@@ -112,6 +128,27 @@ export class JeepPhysics {
     return true;
   }
 
+  /** Moves the jeep elsewhere on the loop without any physical jolt. */
+  jumpTo(s: number): void {
+    this.s = this.route.wrap(s);
+    this.route.pose(this.s, this.pose);
+    this.speed = Math.min(this.tuning.cruiseSpeed / 3.6, this.cornerLimit()) * 0.75;
+    this.accelLong = 0;
+    this.lateral = 0;
+    this.bumpImpulse = 0;
+    this.heaveSpring.reset();
+    this.pitchSpring.reset();
+    this.rollSpring.reset();
+    this.doorSpring.reset();
+    this.doorOpen = 0;
+    this.doorTarget = 0;
+    this.lugarRequested = false;
+    this.rearAxle = null;
+    this.nextStopIn = randRange(22, 38);
+    this.setState('CRUISING');
+    this.listeners.warp.forEach((l) => l());
+  }
+
   step(dt: number): void {
     this.time += dt;
     this.stateTime += dt;
@@ -144,13 +181,21 @@ export class JeepPhysics {
     }
   }
 
+  /** Fastest comfortable speed for the bend under and just ahead of the jeep. */
+  private cornerLimit(): number {
+    const ahead = 6 + this.speed * 2.6;
+    const kappa = this.route.sharpestAhead(this.s, ahead);
+    return kappa < 1e-4 ? Infinity : Math.max(MIN_CORNER_SPEED, Math.sqrt(CORNER_ACCEL / kappa));
+  }
+
   private updateDrive(dt: number): void {
     const cruise = this.tuning.cruiseSpeed / 3.6;
+    const corner = this.cornerLimit();
     let wanted = 0;
 
     switch (this.state) {
       case 'CRUISING':
-        wanted = (cruise * this.trafficFactor - this.speed) * 0.6;
+        wanted = (Math.min(cruise * this.trafficFactor, corner) - this.speed) * (corner < this.speed ? 1.1 : 0.6);
         this.nextStopIn -= dt;
         if (this.nextStopIn <= 0) this.setState('SLOWING_FOR_STOP');
         break;
@@ -181,10 +226,10 @@ export class JeepPhysics {
         break;
       }
       case 'ACCELERATING':
-        wanted = clamp((cruise - this.speed) * 0.55 + 0.2, -MAX_BRAKE, MAX_ACCEL);
+        wanted = clamp((Math.min(cruise, corner) - this.speed) * 0.55 + 0.2, -MAX_BRAKE, MAX_ACCEL);
         // The countdown to the next stop starts as soon as the jeep pulls away.
         this.nextStopIn -= dt;
-        if (this.speed > cruise * 0.88) this.setState('CRUISING');
+        if (this.speed > Math.min(cruise, corner) * 0.88) this.setState('CRUISING');
         break;
     }
 
@@ -193,15 +238,19 @@ export class JeepPhysics {
     this.speed = Math.max(0, this.speed + wanted * dt);
     this.accelLong = damp(this.accelLong, (this.speed - previous) / dt, 5, dt);
     this.distance += this.speed * dt;
+    this.s = this.route.wrap(this.s + this.speed * dt);
+    this.route.pose(this.s, this.pose);
   }
 
   private updateRoad(dt: number): void {
     const d = this.distance;
     const moving = clamp(this.speed / 7, 0, 1);
 
-    this.curve = Math.sin(d * 0.021) * 0.6 + Math.sin(d * 0.0087 + 1.7) * 0.4;
-    const targetLateral = this.curve * this.speed * this.speed * 0.011;
-    this.lateral = damp(this.lateral, targetLateral, 1.5, dt);
+    this.curve = clamp(this.pose.kappa / 0.07, -1, 1);
+    // Real cornering force, plus a little of the driver's wander in the lane.
+    const wander = Math.sin(d * 0.045) * 0.05 * moving;
+    const targetLateral = clamp(this.speed * this.speed * this.pose.kappa + wander, -MAX_LATERAL, MAX_LATERAL);
+    this.lateral = damp(this.lateral, targetLateral, 2.8, dt);
 
     // Fine road texture plus engine tremble at idle.
     const surface =
@@ -210,7 +259,7 @@ export class JeepPhysics {
 
     this.heaveSpring.step(dt, surface + idle);
     this.pitchSpring.step(dt, this.accelLong * 0.0085);
-    this.rollSpring.step(dt, -this.lateral * 0.016 + surface * 0.6);
+    this.rollSpring.step(dt, -this.lateral * 0.019 + surface * 0.6);
 
     if (moving < 0.15) return;
 

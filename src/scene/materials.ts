@@ -4,6 +4,8 @@ import * as THREE from 'three';
 export const rimUniforms = {
   uRimColor: { value: new THREE.Color('#ffb866') },
   uRimStrength: { value: 1 },
+  /** Cabin-space direction the backlight comes from. */
+  uRimDir: { value: new THREE.Vector3(1, 0.2, 0) },
 };
 
 /**
@@ -19,13 +21,15 @@ export function createRimMaterial(
     shader.uniforms.uRimColor = rimUniforms.uRimColor;
     shader.uniforms.uRimStrength = rimUniforms.uRimStrength;
     shader.uniforms.uRimScale = { value: rimScale };
+    shader.uniforms.uRimDir = rimUniforms.uRimDir;
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         uniform vec3 uRimColor;
         uniform float uRimStrength;
-        uniform float uRimScale;`,
+        uniform float uRimScale;
+        uniform vec3 uRimDir;`,
       )
       .replace(
         '#include <emissivemap_fragment>',
@@ -34,8 +38,8 @@ export function createRimMaterial(
           vec3 rimV = normalize(vViewPosition);
           float rim = pow(1.0 - clamp(dot(normal, rimV), 0.0, 1.0), 2.6);
           vec3 rimWorldN = inverseTransformDirection(normal, viewMatrix);
-          // Light comes from the kerb-side windows (+X) and above.
-          float facing = clamp(0.55 + 0.5 * rimWorldN.x + 0.35 * rimWorldN.y, 0.0, 1.0);
+          // Edges turned toward the live sun (and the ceiling) catch the most.
+          float facing = clamp(0.55 + 0.5 * dot(rimWorldN, uRimDir) + 0.35 * rimWorldN.y, 0.0, 1.0);
           totalEmissiveRadiance += uRimColor * (diffuseColor.rgb * 0.7 + 0.3)
             * rim * facing * uRimStrength * uRimScale;
         }`,

@@ -3,11 +3,13 @@ import { SoundEngine } from './audio/SoundEngine';
 import { SeatedCamera } from './camera/SeatedCamera';
 import { Engine, type EngineClient } from './engine/Engine';
 import { JeepPhysics } from './engine/JeepPhysics';
+import { createRoutePose, type Route42E } from './route/Route42E';
 import { Atmosphere } from './scene/Atmosphere';
 import { CityStreamer } from './scene/CityStreamer';
 import { JeepInterior } from './scene/JeepInterior';
 import { Passengers } from './scene/Passengers';
 import { PostFX } from './scene/PostFX';
+import { StreetLife } from './scene/StreetLife';
 import { Hud } from './ui/Hud';
 
 /** Wires the simulation, scene, sound and HUD together. */
@@ -18,7 +20,8 @@ export class App implements EngineClient {
   readonly physics: JeepPhysics;
   readonly interior: JeepInterior;
   readonly passengers: Passengers;
-  readonly city = new CityStreamer();
+  readonly city: CityStreamer;
+  readonly street: StreetLife;
   readonly view: SeatedCamera;
   readonly sound = new SoundEngine();
   private readonly post: PostFX;
@@ -26,13 +29,17 @@ export class App implements EngineClient {
   private readonly inertia = new THREE.Vector2();
   private readonly abort = new AbortController();
 
-  constructor(container: HTMLElement, hudRoot: HTMLElement) {
+  constructor(container: HTMLElement, hudRoot: HTMLElement, readonly route: Route42E) {
     this.engine = new Engine(container);
-    this.atmosphere = new Atmosphere(this.scene, this.engine.renderer);
+    // Mood sun bearings are set relative to the way the jeep faces leaving IT Park.
+    this.atmosphere = new Atmosphere(this.scene, this.engine.renderer, route.pose(0, createRoutePose()).heading);
     // Physics reads cruise speed and sway straight from the live config.
-    this.physics = new JeepPhysics(this.atmosphere.config);
+    this.physics = new JeepPhysics(this.atmosphere.config, route);
     this.interior = new JeepInterior(this.atmosphere.film, this.atmosphere.rainGlass);
     this.passengers = new Passengers(this.interior.straps);
+    this.city = new CityStreamer(route);
+    this.street = new StreetLife(route, this.city);
+    this.street.populate(this.physics.s);
     this.view = new SeatedCamera(this.engine.renderer.domElement);
     this.scene.add(this.interior.group, this.passengers.group, this.city.group);
     this.post = new PostFX(this.engine.renderer, this.scene, this.view.camera);
@@ -47,6 +54,13 @@ export class App implements EngineClient {
       setAnalog: (enabled) => {
         this.post.analogFinish = enabled;
       },
+      jumpTo: (s) => this.physics.jumpTo(s),
+    }, route);
+
+    this.physics.on('warp', () => {
+      this.passengers.onWarp();
+      this.city.invalidate();
+      this.street.populate(this.physics.s);
     });
 
     this.physics.on('lugar', () => this.sound.bell());
@@ -83,7 +97,9 @@ export class App implements EngineClient {
   update(dt: number, elapsed: number): void {
     const { physics, atmosphere } = this;
     const look = atmosphere.config;
-    this.city.update(dt, elapsed, physics, look);
+    this.city.update(elapsed, physics, look);
+    this.street.update(dt, physics, look);
+    atmosphere.orientSun(physics.pose.heading);
     this.inertia.set(physics.inertiaX, physics.inertiaZ);
     atmosphere.update(dt, elapsed, this.city.sunOcclusion(atmosphere.sunDir), physics.speed, this.inertia);
     this.interior.update(physics, {
@@ -96,6 +112,7 @@ export class App implements EngineClient {
     this.view.update(dt, physics);
     this.post.update(elapsed, atmosphere);
     this.sound.update(dt, physics.speed, physics.accelLong, look.rain);
+    this.hud.setRoutePosition(physics.s, physics.pose);
     this.hud.setRideStatus(physics.lugarRequested, physics.speedKmh, physics.state === 'STOPPED_DOOR_OPEN');
   }
 

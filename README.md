@@ -1,14 +1,16 @@
 # sakay
 
 A quiet ride on a Cebu modern jeepney (Class 2 PUV), seated across the aisle from the
-other commuters. Raw Three.js + TypeScript + Vite. Every shape, texture and sound is
-generated in code; there are no 3D or audio asset files.
+other commuters, riding the **42E Mango Jeep** loop from Cebu IT Park to Talisay City
+College and back (32.8 km, 1:1). Raw Three.js + TypeScript + Vite. Every shape, texture and
+sound is generated in code; the only data file is the baked route.
 
 ```sh
 npm install
 npm run dev        # http://localhost:5173
 npm run build      # type-check + production build into dist/
 npm run preview    # serve the build
+npm run bake:route # rebuild public/data/route42e.json (needs network)
 ```
 
 ## Controls
@@ -20,6 +22,7 @@ npm run preview    # serve the build
 | `Space` / "Lugar!" | Ask the driver to stop |
 | `L` / `Esc` | Open / close the Atmosphere Lab |
 | `1` `2` `3` | Golden Hour, Rainy Dusk, Night |
+| `M` / "Map" | Route mini-map |
 | Drop audio files on the window | Play your own music (loops as a playlist) |
 
 The Lab's **Astigmatism** dial streaks bright lights the way an astigmatic eye sees them;
@@ -28,22 +31,45 @@ The Lab's **Astigmatism** dial streaks bright lights the way an astigmatic eye s
 Sound starts on your first click or key press. "Music" mutes only the music, so the jeep
 ambience can sit under whatever you're playing elsewhere.
 
+## The route
+
+The Lab's **Route 42E** list jumps to any landmark, outbound or return. The sun holds a true
+compass bearing, so it swings round the cabin as the jeep turns.
+
+`scripts/bake-42e.mjs` builds the data once; the app makes no API calls at run time.
+Downloads are cached in `scripts/.cache` (`--refresh` ignores the cache). The public
+Overpass servers are often busy, so a first bake can take a long while.
+
+Where the game departs from the map:
+
+- The source path bypasses OSM's Tabunok Flyover by 120–250 m, so an overpass is placed
+  across the path at the Tabunok stop.
+- Buildings between the departing jeep and the low sun at IT Park are capped in height, to
+  keep the opening view sunlit.
+- Buildings are simplified to boxes, narrowed or dropped where they would overlap the road.
+  Unmapped frontage is filled in procedurally.
+
+Map data © OpenStreetMap contributors, available under the
+[ODbL](https://www.openstreetmap.org/copyright). Route path from
+[lugar-lang](https://github.com/CashewDevs/lugar-lang) (MIT), road detail via OSRM.
+
 ## Layout
 
 ```
 src/
   main.ts, App.ts        entry point and wiring
   engine/                Engine (fixed timestep), Spring, JeepPhysics (ride state machine)
-  scene/                 JeepInterior, Figure + Passengers, CityStreamer,
-                         Atmosphere (moods + lighting), PostFX
-  shaders/               halation, analog finish, window film + raindrops, sky, dust
+  route/Route42E         the baked loop: poses, curvature, landmarks
+  scene/                 JeepInterior, Figure + Passengers, CityStreamer + city/,
+                         StreetLife (traffic, pedestrians), Atmosphere, PostFX
+  shaders/               halation, streaks, analog finish, window film, sky, dust
   camera/SeatedCamera    seated point of view
   audio/                 SoundEngine (ambience, effects, user tracks), LofiSynth
-  ui/Hud                 auto-hiding controls and the Atmosphere Lab
+  ui/                    Hud (controls, Atmosphere Lab), MiniMap
 ```
 
 Cabin axes: `+X` is the kerb (door) side, `-Z` is forward. The cabin stays still in world
-space; the street carries the suspension motion and the riders, straps and camera react to
+space; the street turns and bounces around it, and the riders, straps and camera react to
 `JeepPhysics`.
 
 In development the running app is available as `window.__sakay`.

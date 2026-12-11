@@ -12,7 +12,7 @@ export type MoodId = 'golden' | 'rainy' | 'night';
 export interface LabSettings {
   /** degrees above the horizon */
   sunElevation: number;
-  /** degrees from abeam, positive toward the front */
+  /** true compass bearing of the sun, degrees (0 north, 90 east) */
   sunAzimuth: number;
   scatter: number;
   bloom: number;
@@ -58,9 +58,15 @@ type MoodPreset = MoodLook & Pick<LabSettings, 'sunElevation' | 'sunAzimuth' | '
 
 const c = (hex: string) => new THREE.Color(hex);
 
+/*
+ * Preset `sunAzimuth` values are bearings relative to the jeep's heading as it
+ * leaves IT Park (90 = straight through the kerb windows). `Atmosphere` turns
+ * them into compass bearings once, so the sun then stays put while the jeep turns.
+ */
+
 export const MOODS: Record<MoodId, MoodPreset> = {
   golden: {
-    sunElevation: 12.5, sunAzimuth: 19, scatter: 1, bloom: 1.05, haze: 1,
+    sunElevation: 12.5, sunAzimuth: 71, scatter: 1, bloom: 1.05, haze: 1,
     sunColor: c('#ffa544'), sunIntensity: 6.5, sunDisk: 1,
     skyTop: c('#8aa3c8'), skyHorizon: c('#ffbd7a'), fogColor: c('#eead72'),
     hemiSky: c('#ffd4a6'), hemiGround: c('#6e4230'), hemiIntensity: 0.74,
@@ -71,7 +77,7 @@ export const MOODS: Record<MoodId, MoodPreset> = {
     exposure: 1, bloomThreshold: 0.8, vignetteColor: c('#2c1204'),
   },
   rainy: {
-    sunElevation: 9, sunAzimuth: 28, scatter: 0.55, bloom: 1.05, haze: 1.45,
+    sunElevation: 9, sunAzimuth: 62, scatter: 0.55, bloom: 1.05, haze: 1.45,
     sunColor: c('#c9a8b4'), sunIntensity: 1.1, sunDisk: 0.1,
     skyTop: c('#27375a'), skyHorizon: c('#a8878c'), fogColor: c('#62647e'),
     hemiSky: c('#93a7d4'), hemiGround: c('#4c3a3a'), hemiIntensity: 1.05,
@@ -82,7 +88,7 @@ export const MOODS: Record<MoodId, MoodPreset> = {
     exposure: 1.05, bloomThreshold: 0.72, vignetteColor: c('#0a0e22'),
   },
   night: {
-    sunElevation: 30, sunAzimuth: -15, scatter: 0.18, bloom: 0.75, haze: 0.9,
+    sunElevation: 30, sunAzimuth: 105, scatter: 0.18, bloom: 0.75, haze: 0.9,
     sunColor: c('#6d83b8'), sunIntensity: 0.28, sunDisk: 0,
     skyTop: c('#050914'), skyHorizon: c('#2b1f30'), fogColor: c('#15121f'),
     hemiSky: c('#48558a'), hemiGround: c('#2a1a12'), hemiIntensity: 0.3,
@@ -113,7 +119,9 @@ export class Atmosphere {
   readonly config: AtmosphereConfig = { ...clonePreset(MOODS.golden), ...DEFAULT_PREFERENCES };
   readonly target: AtmosphereConfig = { ...clonePreset(MOODS.golden), ...DEFAULT_PREFERENCES };
 
+  /** Sun direction in cabin space, refreshed from the jeep's heading each frame. */
   readonly sunDir = new THREE.Vector3();
+  private heading: number;
   /** Smoothed 0..1: how much of the sun the passing city currently lets through. */
   sunVisibility = 1;
 
@@ -142,7 +150,11 @@ export class Atmosphere {
   constructor(
     private readonly scene: THREE.Scene,
     renderer: THREE.WebGLRenderer,
+    /** Compass heading (radians) the jeep sets out on. */
+    private readonly openingHeading: number,
   ) {
+    this.heading = openingHeading;
+    this.config.sunAzimuth = this.target.sunAzimuth = this.bearing(MOODS.golden.sunAzimuth);
     const pmrem = new THREE.PMREMGenerator(renderer);
     const room = new RoomEnvironment();
     this.environment = pmrem.fromScene(room, 0.04);
@@ -180,7 +192,13 @@ export class Atmosphere {
 
   setMood(mood: MoodId): void {
     this.mood = mood;
-    Object.assign(this.target, clonePreset(MOODS[mood]));
+    const preset = clonePreset(MOODS[mood]);
+    preset.sunAzimuth = this.bearing(preset.sunAzimuth);
+    Object.assign(this.target, preset);
+  }
+
+  private bearing(relative: number): number {
+    return Math.round(THREE.MathUtils.euclideanModulo(THREE.MathUtils.radToDeg(this.openingHeading) + relative, 360));
   }
 
   /** Lab sliders take effect immediately. */
@@ -200,6 +218,15 @@ export class Atmosphere {
     this.dust.material.uniforms.uPixelRatio!.value = pixelRatio;
   }
 
+  /** World-space (compass) sun turned into the cabin of a jeep heading `heading`. */
+  orientSun(heading: number): void {
+    this.heading = heading;
+    const elevation = THREE.MathUtils.degToRad(this.config.sunElevation);
+    const relative = THREE.MathUtils.degToRad(this.config.sunAzimuth) - heading;
+    // Cabin: +X is a bearing of +90° from the nose, -Z is dead ahead.
+    this.sunDir.set(Math.cos(elevation) * Math.sin(relative), Math.sin(elevation), -Math.cos(elevation) * Math.cos(relative));
+  }
+
   update(dt: number, elapsed: number, occlusion: number, speed: number, inertia: THREE.Vector2): void {
     const blend = 1 - Math.exp(-dt * 1.9);
     const live = this.config as unknown as Record<string, number | THREE.Color>;
@@ -207,7 +234,11 @@ export class Atmosphere {
     for (const key in goal) {
       const to = goal[key]!;
       const from = live[key]!;
-      if (to instanceof THREE.Color) (from as THREE.Color).lerp(to, blend);
+      if (key === 'sunAzimuth') {
+        // Take the short way round the compass.
+        const turn = THREE.MathUtils.euclideanModulo((to as number) - (from as number) + 180, 360) - 180;
+        live[key] = THREE.MathUtils.euclideanModulo((from as number) + turn * blend, 360);
+      } else if (to instanceof THREE.Color) (from as THREE.Color).lerp(to, blend);
       else live[key] = (from as number) + (to - (from as number)) * blend;
     }
 
@@ -222,13 +253,8 @@ export class Atmosphere {
   private apply(elapsed: number, speed: number): void {
     const k = this.config;
     const vis = this.sunVisibility;
-    const elevation = THREE.MathUtils.degToRad(k.sunElevation);
-    const azimuth = THREE.MathUtils.degToRad(k.sunAzimuth);
-    this.sunDir.set(
-      Math.cos(elevation) * Math.cos(azimuth),
-      Math.sin(elevation),
-      -Math.cos(elevation) * Math.sin(azimuth),
-    );
+    this.orientSun(this.heading);
+    rimUniforms.uRimDir.value.set(this.sunDir.x, 0, this.sunDir.z).normalize();
 
     this.sun.position.copy(this.sunDir).multiplyScalar(40).add(this.sun.target.position);
     this.sun.color.copy(k.sunColor);
@@ -247,8 +273,8 @@ export class Atmosphere {
 
     this.fog.color.copy(k.fogColor);
     const haze = clamp(k.haze, 0.05, 3);
-    this.fog.near = 6 / (0.4 + haze * 0.6);
-    this.fog.far = 68 / (0.25 + haze * 0.75);
+    this.fog.near = 8 / (0.4 + haze * 0.6);
+    this.fog.far = 135 / (0.25 + haze * 0.75);
 
     const sky = this.sky.material.uniforms;
     (sky.uTop!.value as THREE.Color).copy(k.skyTop);
@@ -268,6 +294,7 @@ export class Atmosphere {
 
     const dust = this.dust.material.uniforms;
     dust.uTime!.value = elapsed;
+    (dust.uSunSide!.value as THREE.Vector2).copy(rimSide.set(this.sunDir.x, this.sunDir.z)).normalize();
     (dust.uColor!.value as THREE.Color).copy(k.sunColor).lerp(WHITE, 0.45);
     dust.uIntensity!.value = k.dust * (0.2 + 0.8 * vis) * (0.5 + 0.5 * k.scatter);
   }
@@ -279,6 +306,7 @@ export class Atmosphere {
 }
 
 const WHITE = new THREE.Color('#ffffff');
+const rimSide = new THREE.Vector2();
 
 function createDust(): THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial> {
   const count = 750;

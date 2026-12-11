@@ -1,20 +1,25 @@
 import type { SoundEngine } from '../audio/SoundEngine';
+import type { Direction, Route42E, RoutePose } from '../route/Route42E';
 import { MOODS, type Atmosphere, type LabSettings, type MoodId } from '../scene/Atmosphere';
+import { MiniMap } from './MiniMap';
 
 export interface HudActions {
   setMood(mood: MoodId): void;
   lugar(): void;
   recenter(): void;
   setAnalog(enabled: boolean): void;
+  jumpTo(s: number): void;
 }
 
 const IDLE_MS = 3500;
+
+const HEADED: Record<Direction, string> = { talisay: 'to Talisay', itpark: 'to IT Park' };
 
 const MOOD_LABELS: Record<MoodId, string> = { golden: 'Golden Hour', rainy: 'Rainy Dusk', night: 'Night' };
 
 const SLIDERS: { key: keyof LabSettings; label: string; min: number; max: number; step: number; unit?: string }[] = [
   { key: 'sunElevation', label: 'Sun Elevation', min: 2, max: 45, step: 0.5, unit: '°' },
-  { key: 'sunAzimuth', label: 'Sun Azimuth', min: -60, max: 60, step: 1, unit: '°' },
+  { key: 'sunAzimuth', label: 'Sun Azimuth', min: 0, max: 360, step: 1, unit: '°' },
   { key: 'scatter', label: 'Light Scatter / Glare', min: 0, max: 2, step: 0.01 },
   { key: 'bloom', label: 'Bloom / Halation', min: 0, max: 2, step: 0.01 },
   { key: 'astigmatism', label: 'Astigmatism', min: 0, max: 2, step: 0.05 },
@@ -31,6 +36,8 @@ export class Hud {
   private dragDepth = 0;
   private analog = true;
   private labOpen = false;
+  private leg = -1;
+  private readonly map: MiniMap;
   private readonly abort = new AbortController();
 
   constructor(
@@ -38,8 +45,11 @@ export class Hud {
     private readonly atmosphere: Atmosphere,
     private readonly sound: SoundEngine,
     private readonly actions: HudActions,
+    private readonly route: Route42E,
   ) {
-    root.innerHTML = template();
+    root.innerHTML = template(route);
+    this.map = new MiniMap(route);
+    root.append(this.map.element);
     this.bind();
     this.syncMood();
     this.syncSliders();
@@ -56,6 +66,19 @@ export class Hud {
     const status = stopped ? 'stopped' : requested ? 'pulling over' : `${Math.round(speedKmh)} km/h`;
     const label = this.q('.ride-status');
     if (label.textContent !== status) label.textContent = status;
+  }
+
+  /** Where along the loop the jeep is; cheap enough to call every frame. */
+  setRoutePosition(s: number, pose: RoutePose): void {
+    const { from, to } = this.route.between(s);
+    this.map.update(pose, to);
+    const index = this.route.landmarks.indexOf(from);
+    if (index === this.leg) return;
+    this.leg = index;
+    this.q('.route-leg').textContent = `42E · ${from.short} → ${to.short}`;
+    this.q('.route-dir').textContent = HEADED[this.route.directionAt(from.s)];
+    const select = this.q<HTMLSelectElement>('select[data-route]');
+    if (document.activeElement !== select) select.value = from.id;
   }
 
   toast(message: string): void {
@@ -135,6 +158,15 @@ export class Hud {
           case 'lab':
             this.toggleLab();
             break;
+          case 'map':
+            this.toggleMap();
+            break;
+          case 'prev':
+            this.step(-1);
+            break;
+          case 'next':
+            this.step(1);
+            break;
           case 'reset':
             this.atmosphere.reset();
             this.syncSliders();
@@ -165,6 +197,16 @@ export class Hud {
       { signal },
     );
 
+    const select = this.q<HTMLSelectElement>('select[data-route]');
+    select.addEventListener(
+      'change',
+      () => {
+        this.jump(this.route.landmarks.findIndex((m) => m.id === select.value));
+        select.blur();
+      },
+      { signal },
+    );
+
     this.q<HTMLInputElement>('input[type="file"]').addEventListener(
       'change',
       (event) => {
@@ -179,6 +221,8 @@ export class Hud {
       'keydown',
       (event) => {
         if (event.metaKey || event.ctrlKey || event.altKey) return;
+        // Type-ahead in the landmark list belongs to the list.
+        if (event.target instanceof HTMLSelectElement) return;
         const onButton = event.target instanceof HTMLButtonElement;
         switch (event.code) {
           case 'Space':
@@ -189,6 +233,9 @@ export class Hud {
             break;
           case 'KeyL':
             this.toggleLab();
+            break;
+          case 'KeyM':
+            this.toggleMap();
             break;
           case 'KeyR':
             this.actions.recenter();
@@ -272,6 +319,27 @@ export class Hud {
     this.wake();
   }
 
+  private toggleMap(): void {
+    const visible = this.map.toggle();
+    for (const button of this.root.querySelectorAll('[data-action="map"]')) {
+      button.setAttribute('aria-pressed', String(visible));
+    }
+    this.wake();
+  }
+
+  private step(by: number): void {
+    const count = this.route.landmarks.length;
+    this.jump((this.leg + by + count) % count);
+  }
+
+  private jump(index: number): void {
+    const mark = this.route.landmarks[index];
+    if (!mark) return;
+    // Arrive a few metres short, so the landmark is just coming alongside.
+    this.actions.jumpTo(mark.s < 12 ? mark.s : mark.s - 11);
+    this.toast(`${mark.name} · ${HEADED[mark.dir]}`);
+  }
+
   private syncMood(): void {
     for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-mood]')) {
       button.setAttribute('aria-pressed', String(button.dataset.mood === this.atmosphere.mood));
@@ -314,7 +382,18 @@ function dateStamp(date: Date): string {
   return `${two(date.getMonth() + 1)} ${two(date.getDate())} ${two(date.getFullYear() % 100)}`;
 }
 
-function template(): string {
+function routeOptions(route: Route42E): string {
+  const group = (dir: Direction, label: string) => {
+    const options = route.landmarks
+      .filter((mark) => mark.dir === dir)
+      .map((mark) => `<option value="${mark.id}">${mark.name}</option>`)
+      .join('');
+    return `<optgroup label="${label}">${options}</optgroup>`;
+  };
+  return group('talisay', 'Outbound · to Talisay') + group('itpark', 'Return · to IT Park');
+}
+
+function template(route: Route42E): string {
   const moods = (Object.keys(MOOD_LABELS) as MoodId[])
     .map((id) => `<button type="button" data-mood="${id}">${MOOD_LABELS[id]}</button>`)
     .join('');
@@ -329,10 +408,13 @@ function template(): string {
 
     <header class="panel corner top-left">
       <span class="wordmark">sakay</span>
+      <span class="route-leg"></span>
+      <span class="route-dir"></span>
       <span class="ride-status"></span>
     </header>
 
     <div class="panel corner top-right group">
+      <button type="button" data-action="map" aria-pressed="false" title="Route map (M)">Map <kbd>M</kbd></button>
       <button type="button" data-action="analog" aria-pressed="true" title="Grain, vignette and date stamp">Analog</button>
       <button type="button" data-action="lab" aria-pressed="false" title="Atmosphere Lab (L)">Lab <kbd>L</kbd></button>
     </div>
@@ -354,12 +436,21 @@ function template(): string {
         <h2>Atmosphere Lab</h2>
         <button type="button" data-action="lab" aria-label="Close">✕</button>
       </div>
+      <h3>Route 42E</h3>
+      <select data-route aria-label="Jump to landmark">${routeOptions(route)}</select>
+      <div class="route-row">
+        <button type="button" data-action="prev">‹ Previous</button>
+        <button type="button" data-action="map" aria-pressed="false">Map</button>
+        <button type="button" data-action="next">Next ›</button>
+      </div>
+      <h3>Atmosphere</h3>
       ${sliders}
       <h3>Mix</h3>
       ${slider('Master Volume', 'data-volume="master" min="0" max="1" step="0.01"')}
       ${slider('Ambience Volume', 'data-volume="ambience" min="0" max="1" step="0.01"')}
       <button type="button" class="reset" data-action="reset">Reset</button>
-      <p class="hint">Drag to look · double-click or R to re-centre · 1 2 3 moods</p>
+      <p class="hint">Drag to look · double-click or R to re-centre · 1 2 3 moods · M map</p>
+      <p class="hint">${route.data.meta.attribution}</p>
     </aside>
 
     <div class="drop-overlay" aria-hidden="true"><span>Drop to play your music</span></div>

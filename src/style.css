@@ -39,7 +39,47 @@ body.idle .viewport:not(.dragging) { cursor: none; }
 .bottom-right { bottom: var(--gap); right: var(--gap); display: flex; align-items: stretch; gap: 8px; }
 
 .wordmark { font-size: 15px; letter-spacing: 0.28em; text-transform: lowercase; }
+.top-left { max-width: calc(100vw - 2 * var(--gap)); white-space: nowrap; }
+.route-leg { overflow: hidden; text-overflow: ellipsis; }
+.route-dir { font-size: 11px; color: var(--accent); opacity: 0.85; }
 .ride-status { color: var(--ink-dim); font-variant-numeric: tabular-nums; min-width: 7.5em; }
+
+.lab select {
+  width: 100%;
+  font: inherit;
+  color: var(--ink);
+  background: rgba(255, 226, 190, 0.08);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 7px 10px;
+  margin: 4px 0;
+}
+.lab select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.route-row { display: flex; justify-content: space-between; gap: 4px; }
+
+.minimap {
+  position: absolute;
+  top: calc(var(--gap) + 52px);
+  left: var(--gap);
+  padding: 4px 4px 6px;
+  border-radius: 18px;
+  background: var(--glass);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(16px) saturate(1.3);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  transition: opacity 0.9s ease;
+}
+.minimap[hidden] { display: none; }
+/* It was asked for, so it only dims while the rest of the HUD sleeps. */
+#hud.idle .minimap { opacity: 0.7; }
+.minimap svg { display: block; max-height: calc(100vh - 220px); }
+.minimap .loop { fill: none; stroke: var(--ink-dim); stroke-width: 1.6; stroke-linejoin: round; }
+.minimap .tick { fill: var(--ink); opacity: 0.55; }
+.minimap .tick.next { fill: var(--accent); opacity: 1; r: 3.2px; }
+.minimap text { fill: var(--ink-dim); font-size: 9px; letter-spacing: 0.04em; }
+.minimap .jeep path { fill: var(--accent); stroke: #2a1606; stroke-width: 0.8; }
+.minimap .jeep .halo { fill: var(--accent); opacity: 0.22; }
+.minimap figcaption { font-size: 9px; text-align: center; color: var(--ink-dim); opacity: 0.8; }
 
 .group { display: flex; gap: 2px; padding: 4px; }
 
@@ -162,11 +202,29 @@ button.lugar.requested {
   .bottom-right { left: var(--gap); flex-direction: column-reverse; align-items: flex-start; }
   .datestamp { bottom: calc(var(--gap) + 150px); }
   .toast { bottom: calc(var(--gap) + 146px); }
-  .top-left .ride-status { display: none; }
-  .sound-pill { top: calc(var(--gap) + 52px); }
+  .top-left .ride-status, .top-left .route-dir { display: none; }
+  .top-left { max-width: calc(100vw - 2 * var(--gap)); font-size: 12px; }
+  .top-right { top: calc(var(--gap) + 52px); }
+  .minimap { top: calc(var(--gap) + 104px); }
+  .lab { top: calc(var(--gap) + 104px); max-height: calc(100% - var(--gap) * 2 - 200px); }
+  .sound-pill { top: calc(var(--gap) + 104px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .panel, .drop-overlay, .toast { transition-duration: 0.01s; }
   .sound-pill, button.lugar.requested { animation: none; }
 }
+
+/* Covers the first frames while the baked route is fetched. */
+.loading {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #1a120c;
+  color: rgba(255, 246, 232, 0.7);
+  letter-spacing: 0.28em;
+  transition: opacity 0.8s ease;
+  z-index: 2;
+}
+.loading.done { opacity: 0; pointer-events: none; }

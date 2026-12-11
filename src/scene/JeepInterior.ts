@@ -106,7 +106,7 @@ export class JeepInterior {
     this.doorHinge.rotation.y = -open * 1.45;
     this.doorFold.rotation.y = open * 2.82;
     this.charm.rotation.set(-this.charmSwing.y.value, 0, this.charmSwing.x.value);
-    this.wheel.rotation.z = -physics.curve * 0.35 * Math.min(1, physics.speed / 3);
+    this.wheel.rotation.z = -physics.curve * 1.5 * Math.min(1, physics.speed / 2);
 
     this.ledMaterial.emissive.copy(look.ledColor);
     this.ledMaterial.emissiveIntensity = look.ledIntensity * 2.2;

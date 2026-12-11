@@ -10,6 +10,7 @@ export function createDustMaterial(): THREE.ShaderMaterial {
       uDrift: { value: new THREE.Vector2() },
       uBoxMin: { value: new THREE.Vector3() },
       uBoxSize: { value: new THREE.Vector3(1, 1, 1) },
+      uSunSide: { value: new THREE.Vector2(1, 0) },
     },
     vertexShader: /* glsl */ `
       attribute float aSeed;
@@ -18,6 +19,7 @@ export function createDustMaterial(): THREE.ShaderMaterial {
       uniform vec2 uDrift;
       uniform vec3 uBoxMin;
       uniform vec3 uBoxSize;
+      uniform vec2 uSunSide;
       varying float vAlpha;
 
       void main() {
@@ -33,7 +35,8 @@ export function createDustMaterial(): THREE.ShaderMaterial {
         gl_PointSize = (3.0 + aSeed * 7.0) * uPixelRatio / max(0.35, -mv.z);
 
         // Motes glow where the window light falls and twinkle as they tumble.
-        float shaft = smoothstep(-0.5, 0.9, p.x) * smoothstep(0.3, 1.1, p.y);
+        float toward = dot(vec2(p.x, p.z * 0.35), uSunSide);
+        float shaft = smoothstep(-0.5, 0.9, toward) * smoothstep(0.3, 1.1, p.y);
         float twinkle = 0.55 + 0.45 * sin(uTime * (0.6 + aSeed) + aSeed * 90.0);
         vAlpha = (0.12 + shaft * 0.88) * twinkle * smoothstep(0.15, 0.5, -mv.z);
       }

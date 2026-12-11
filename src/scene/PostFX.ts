@@ -65,8 +65,9 @@ export class PostFX {
       );
     }
     // Even with the sun just off-frame, a little wash spills across the lens.
+    // The sun swings round the cabin with the route; fade the glare once it's behind.
     uniforms.uSunVisibility!.value =
-      (0.18 + 0.82 * smoothstep(0.05, 0.7, facing)) *
+      (0.18 * smoothstep(-0.5, 0.1, facing) + 0.82 * smoothstep(0.05, 0.7, facing)) *
       (0.22 + 0.78 * atmosphere.sunVisibility) *
       Math.max(k.sunDisk, 0.08);
     uniforms.uScatter!.value = k.scatter;

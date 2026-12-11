@@ -95,6 +95,11 @@ export class Passengers {
     });
   }
 
+  /** After a route jump nobody should be left standing in the doorway. */
+  onWarp(): void {
+    this.onDoorClose();
+  }
+
   onDoorOpen(): void {
     const candidates = this.riders.filter((r) => (r.mode === 'seated' || r.mode === 'standing') && !r.leaving);
     const crowded = this.riders.length >= MAX_RIDERS - 1;
