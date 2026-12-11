@@ -9,9 +9,9 @@ Agreed next steps for sakay. Each part has a tracking issue on
   - [ ] Realistic body diversity: varied heights, shoulder widths, slim/average/stocky/heavier builds, posture/slouch, knee-spread.
   - [ ] Local outfits and accessories: oversized tees, IT Park BPO lanyards/IDs, school uniforms, shorts, jeans, umbrellas, eco-bags, sling/chest bags, totes, sunglasses.
 
-- [ ] **2. Accurate Mango Jeep (Class 2 PUV) interior geometry** — [#2](https://github.com/gOps132/sakay/issues/2)
-  - [ ] Authentic swaying grab handles: overhead tubular rail clamps, flexible strap webbing, rigid clear acrylic ad-insert housing with a rounded bottom grip bar, two-stage pendulum physics, neighbour damping.
-  - [ ] Exact cabin shell and fixtures: curved ceiling cove, twin overhead AC louver vents with round directional nozzles, perforated dot-matrix window film and emergency window latches, pillar-mounted red glass-breaker hammer, bench bolsters, under-seat wheel wells, ribbed anti-slip aisle flooring, stainless stanchions, overhead `42E · IT PARK – TALISAY` signboard, tap-card reader and fare box by the driver.
+- [x] **2. Accurate Mango Jeep (Class 2 PUV) interior geometry** — [#2](https://github.com/gOps132/sakay/issues/2)
+  - [x] Authentic swaying grab handles: overhead tubular rail clamps, flexible strap webbing, rigid clear acrylic ad-insert housing with a rounded bottom grip bar, two-stage pendulum physics, neighbour damping.
+  - [x] Exact cabin shell and fixtures: curved ceiling cove, twin overhead AC louver vents with round directional nozzles, perforated dot-matrix window film and emergency window latches, pillar-mounted red glass-breaker hammer, bench bolsters, under-seat wheel wells, ribbed anti-slip aisle flooring, stainless stanchions, overhead `42E · IT PARK – TALISAY` signboard, tap-card reader and fare box by the driver.
 
 - [ ] **3. Richer NPC behaviours and cramped-jeep spatial awareness** — [#3](https://github.com/gOps132/sakay/issues/3)
   - [ ] Commuter micro-behaviours: scrolling and texting on phones (thumb motion, downward gaze, screen glow), looking left and right out of the windows at landmarks and stops, glancing across the aisle, nodding off against the window pillar, bracing on hard braking, checking watch or phone before standing up.

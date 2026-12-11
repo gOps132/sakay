@@ -78,7 +78,7 @@ src/
   main.ts, App.ts        entry point and wiring
   engine/                Engine (fixed timestep), Spring, JeepPhysics (ride state machine)
   route/Route42E         the baked loop: poses, curvature, landmarks
-  scene/                 JeepInterior, Figure + Passengers, CityStreamer + city/,
+  scene/                 JeepInterior + interior/ (grab handles, cabin fixtures), Figure + Passengers, CityStreamer + city/,
                          StreetLife (traffic, pedestrians), Atmosphere, PostFX, HalfResPass
   shaders/               halation, scatter, streaks, analog finish, window film, sky, dust
   camera/SeatedCamera    seated point of view
