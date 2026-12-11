@@ -1,23 +1,102 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { Pass } from 'three/addons/postprocessing/Pass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { clamp, smoothstep } from '../engine/Spring';
 import { FinishShader } from '../shaders/finish';
 import { HalationShader } from '../shaders/halation';
+import { ScatterShader } from '../shaders/scatter';
+import { StreakShader } from '../shaders/streaks';
 import type { Atmosphere } from './Atmosphere';
-import { StreakPass } from './StreakPass';
+import { HalfResPass } from './HalfResPass';
+
+/**
+ * Everything in linear HDR. The scene is drawn into the only multisampled
+ * target, so the full-screen passes after it never pay to resolve MSAA.
+ * Bloom, streaks and scatter are sized from CSS pixels, not device pixels.
+ */
+class SceneStage extends Pass {
+  pixelRatio = 1;
+  readonly bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.6, 0.75, 0.85);
+  readonly streaks: HalfResPass;
+  readonly scatter = new HalfResPass(shaderMaterial(ScatterShader));
+  readonly halation = new ShaderPass(HalationShader);
+  private readonly target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+
+  constructor(
+    private readonly scene: THREE.Scene,
+    private readonly camera: THREE.Camera,
+  ) {
+    super();
+    this.streaks = new HalfResPass(shaderMaterial(StreakShader));
+    // The bloom pass has already isolated and softened the highlights at half
+    // resolution; streaking those keeps small lamps continuous instead of dotted.
+    this.streaks.material.uniforms.tHighlights!.value = this.bloom.renderTargetsVertical[0]!.texture;
+    this.scatter.material.uniforms.tDiffuse!.value = this.target.texture;
+
+    const composite = this.halation.uniforms;
+    composite.tStreaks!.value = this.streaks.texture;
+    composite.tScatter!.value = this.scatter.texture;
+    // One set of sun uniforms drives both the scatter pass and the composite.
+    for (const name of ['uSunScreen', 'uSunVisibility', 'uScatter', 'uTint']) {
+      this.scatter.material.uniforms[name] = composite[name]!;
+    }
+  }
+
+  override setSize(width: number, height: number): void {
+    const ratio = this.pixelRatio;
+    // Dense screens need less multisampling for the same edge quality.
+    const samples = ratio >= 1.5 ? 2 : 4;
+    if (this.target.samples !== samples) {
+      this.target.samples = samples;
+      this.target.dispose();
+    }
+    this.target.setSize(width, height);
+    const cssWidth = Math.round(width / ratio);
+    const cssHeight = Math.round(height / ratio);
+    this.bloom.setSize(cssWidth, cssHeight);
+    this.streaks.setSize(cssWidth, cssHeight);
+    this.scatter.setSize(cssWidth, cssHeight);
+    this.halation.uniforms.uAspect!.value = width / height;
+  }
+
+  override render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget, _read: THREE.WebGLRenderTarget, deltaTime: number): void {
+    renderer.setRenderTarget(this.target);
+    renderer.render(this.scene, this.camera);
+    // Bloom adds itself back into the scene target.
+    this.bloom.render(renderer, writeBuffer, this.target, deltaTime, false);
+    if (this.streaks.material.uniforms.uAstigmatism!.value > 0.001) this.streaks.render(renderer);
+    this.scatter.render(renderer);
+    this.halation.renderToScreen = this.renderToScreen;
+    this.halation.render(renderer, writeBuffer, this.target, deltaTime, false);
+  }
+
+  override dispose(): void {
+    this.target.dispose();
+    this.bloom.dispose();
+    this.streaks.dispose();
+    this.scatter.dispose();
+    this.halation.dispose();
+  }
+}
+
+function shaderMaterial(shader: { name: string; uniforms: Record<string, THREE.IUniform>; vertexShader: string; fragmentShader: string }): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    name: shader.name,
+    uniforms: THREE.UniformsUtils.clone(shader.uniforms),
+    vertexShader: shader.vertexShader,
+    fragmentShader: shader.fragmentShader,
+  });
+}
 
 /** Scene → bloom → astigmatism/halation/flare (linear HDR) → tone map → analog finish. */
 export class PostFX {
   analogFinish = true;
 
   private readonly composer: EffectComposer;
-  private readonly bloom: UnrealBloomPass;
-  private readonly streaks: StreakPass;
-  private readonly halation = new ShaderPass(HalationShader);
+  private readonly stage: SceneStage;
   private readonly output = new OutputPass();
   private readonly finish = new ShaderPass(FinishShader);
   private readonly sunPoint = new THREE.Vector3();
@@ -28,25 +107,18 @@ export class PostFX {
     scene: THREE.Scene,
     private readonly camera: THREE.PerspectiveCamera,
   ) {
-    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
     this.composer = new EffectComposer(renderer, target);
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.6, 0.75, 0.85);
-    this.composer.addPass(new RenderPass(scene, camera));
-    this.composer.addPass(this.bloom);
-    // The bloom pass has already isolated and softened the highlights at half
-    // resolution; streaking those keeps small lamps continuous instead of dotted.
-    this.streaks = new StreakPass(this.bloom.renderTargetsVertical[0]!.texture);
-    this.composer.addPass(this.streaks);
-    this.composer.addPass(this.halation);
+    this.stage = new SceneStage(scene, camera);
+    this.composer.addPass(this.stage);
     this.composer.addPass(this.output);
     this.composer.addPass(this.finish);
-    this.halation.uniforms.tStreaks!.value = this.streaks.texture;
   }
 
   setSize(width: number, height: number, pixelRatio: number): void {
+    this.stage.pixelRatio = pixelRatio;
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(width, height);
-    this.halation.uniforms.uAspect!.value = width / height;
     (this.finish.uniforms.uResolution!.value as THREE.Vector2).set(width, height);
   }
 
@@ -54,14 +126,15 @@ export class PostFX {
     const k = atmosphere.config;
     this.renderer.toneMappingExposure = k.exposure;
 
-    this.bloom.strength = 0.5 * k.bloom;
-    this.bloom.radius = 0.55 + 0.2 * clamp(k.bloom, 0, 1.5);
-    this.bloom.threshold = k.bloomThreshold;
+    const { bloom, halation, streaks } = this.stage;
+    bloom.strength = 0.5 * k.bloom;
+    bloom.radius = 0.55 + 0.2 * clamp(k.bloom, 0, 1.5);
+    bloom.threshold = k.bloomThreshold;
 
     this.camera.getWorldDirection(this.forward);
     const facing = this.forward.dot(atmosphere.sunDir);
     this.sunPoint.copy(atmosphere.sunDir).multiplyScalar(100).add(this.camera.position).project(this.camera);
-    const uniforms = this.halation.uniforms;
+    const uniforms = halation.uniforms;
     if (facing > 0.05) {
       (uniforms.uSunScreen!.value as THREE.Vector2).set(
         clamp(this.sunPoint.x * 0.5 + 0.5, -0.6, 1.6),
@@ -76,7 +149,7 @@ export class PostFX {
       Math.max(k.sunDisk, 0.08);
     uniforms.uScatter!.value = k.scatter;
     uniforms.uAstigmatism!.value = k.astigmatism;
-    this.streaks.amount = k.astigmatism;
+    streaks.material.uniforms.uAstigmatism!.value = k.astigmatism;
     (uniforms.uTint!.value as THREE.Color).copy(k.sunColor);
 
     const finish = this.finish.uniforms;
@@ -90,10 +163,17 @@ export class PostFX {
     this.composer.render();
   }
 
+  /** Draws one frame with every optional pass on, so nothing is left to upload later. */
+  prewarm(): void {
+    const amount = this.stage.streaks.material.uniforms.uAstigmatism!;
+    const previous = amount.value as number;
+    amount.value = 1;
+    this.composer.render();
+    amount.value = previous;
+  }
+
   dispose(): void {
-    this.bloom.dispose();
-    this.streaks.dispose();
-    this.halation.dispose();
+    this.stage.dispose();
     this.output.dispose();
     this.finish.dispose();
     this.composer.dispose();

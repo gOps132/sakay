@@ -22,9 +22,9 @@ Agreed next steps for sakay. Each part has a tracking issue on
 - [ ] **4. Building-accurate 42E exteriors (later phase)** — [#4](https://github.com/gOps132/sakay/issues/4)
   - [ ] Real building geometry and facade accuracy along the 42E corridor. Evaluate Google Maps Photorealistic 3D Tiles harmonized with the golden-hour, fog and halation shaders, against an offline Street-View / Mapillary-informed facade atlas plus upgraded OSM / Overture 3D building footprints and landmarks.
 
-- [ ] **5. Streaming, frustum culling and memory optimization (cross-cutting gate)** — [#5](https://github.com/gOps132/sakay/issues/5)
-  - [ ] Strict corridor streaming window and explicit GPU disposal, so `renderer.info.memory` stays flat over a 60+ minute soak.
-  - [ ] Proper spatial-bucket bounding spheres and Three.js frustum culling for instanced meshes, plus seated blind-spot culling behind the player's bench.
-  - [ ] Distance LOD tiers: near full-detail shadow casters, mid simplified non-shadow blocks, far haze skyline.
-  - [ ] Toggleable Perf HUD (`P` key): FPS, frame time, draw calls, triangles, GPU geometry and texture counts.
-  - [ ] 60 fps and zero-leak verification gate.
+- [x] **5. Streaming, frustum culling and memory optimization (cross-cutting gate)** — [#5](https://github.com/gOps132/sakay/issues/5)
+  - [x] Strict corridor streaming window and explicit GPU disposal, so `renderer.info.memory` stays flat over a 60+ minute soak.
+  - [x] Proper spatial-bucket bounding spheres and Three.js frustum culling for instanced meshes, plus seated blind-spot culling behind the player's bench.
+  - [x] Distance LOD tiers: near full-detail shadow casters, mid simplified non-shadow blocks, far haze skyline.
+  - [x] Toggleable Perf HUD (`P` key): FPS, frame time, draw calls, triangles, GPU geometry and texture counts.
+  - [x] 60 fps and zero-leak verification gate.

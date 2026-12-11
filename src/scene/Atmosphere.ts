@@ -302,6 +302,12 @@ export class Atmosphere {
   dispose(): void {
     this.environment.dispose();
     this.sun.shadow.dispose();
+    this.sky.geometry.dispose();
+    this.sky.material.dispose();
+    this.dust.geometry.dispose();
+    this.dust.material.dispose();
+    this.scene.environment = null;
+    this.scene.remove(this.sun, this.sun.target, this.hemi, this.fill, this.sky, this.dust);
   }
 }
 

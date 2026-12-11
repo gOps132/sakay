@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { JeepPhysics } from '../engine/JeepPhysics';
 import { clamp, pick } from '../engine/Spring';
 import { createRoutePose, type BuildingPrism, type District, type Route42E } from '../route/Route42E';
-import { InstancePool, hash } from './city/InstancePool';
+import { BucketedPool, InstancePool, hash, type CorridorFrame } from './city/InstancePool';
 import { Landmarks, occluder, type Occluder } from './city/Landmarks';
 import { facadeMaterial, facadeUniforms, shopSigns } from './city/materials';
 import { LATERAL, RoadRibbon } from './city/RoadRibbon';
@@ -11,6 +11,15 @@ import { CABIN } from './layout';
 const ROAD = CABIN.road;
 const BUILDING_RADIUS = 195;
 const REBUILD_EVERY = 20;
+/**
+ * LOD tiers by distance from the jeep: full detail and shadows up close, plain
+ * blocks in the middle, flat skyline silhouettes dissolving into the haze.
+ */
+const NEAR = 65;
+const FAR = 140;
+const REACH = 215;
+/** Casters this far down-sun of the cabin cannot shade it. */
+const SHADOW_BEHIND = 6;
 /** Spacing of roadside stations used for infill and street furniture. */
 const STATION = 8;
 const STATIONS_BEHIND = 12;
@@ -22,6 +31,28 @@ const ROAD_CLEAR = 7.4;
 const FORECOURT: Partial<Record<string, number>> = { capitol: 88, jysquare: 80, tcc: 40 };
 /** Departing IT Park, nothing tall is added on the sunward (kerb) side. */
 const SUNLIT_START = 150;
+
+type Tier = 0 | 1 | 2;
+
+/** Roadside pieces drawn in both the near and the mid tier. */
+interface TierPools {
+  walls: BucketedPool[];
+  parapets: BucketedPool;
+  trunks: BucketedPool;
+  canopies: BucketedPool;
+  fronds: BucketedPool;
+  poles: BucketedPool;
+  bars: BucketedPool;
+  shedRoofs: InstancePool;
+}
+
+export interface CityStats {
+  /** Buildings laid out in each LOD tier. */
+  near: number;
+  mid: number;
+  far: number;
+  occluders: number;
+}
 
 export interface CityLook {
   windowGlow: number;
@@ -65,24 +96,32 @@ export class CityStreamer {
   private readonly pose = createRoutePose();
   private readonly pose2 = createRoutePose();
 
-  private readonly walls: InstancePool[];
-  private readonly parapets: InstancePool;
-  private readonly storefronts: InstancePool;
-  private readonly awnings: InstancePool;
+  /** [near, mid] */
+  private readonly tiers: [TierPools, TierPools];
+  private readonly farWalls: BucketedPool[];
+  /** Near-tier only: too small to read past `NEAR`. */
+  private readonly storefronts: BucketedPool;
+  private readonly awnings: BucketedPool;
+  private readonly wires: BucketedPool;
   private readonly signs: InstancePool[];
-  private readonly trunks: InstancePool;
-  private readonly canopies: InstancePool;
-  private readonly fronds: InstancePool;
-  private readonly poles: InstancePool;
-  private readonly bars: InstancePool;
-  private readonly wires: InstancePool;
   private readonly lampGlows: InstancePool;
   private readonly plazaGlows: InstancePool;
-  private readonly shedRoofs: InstancePool;
+
+  private readonly frame: CorridorFrame = { heading: 0 };
+  private readonly pools: InstancePool[] = [];
+  /** Near-tier meshes that cast shadows, gated each frame by the sun's side. */
+  private readonly casters: THREE.InstancedMesh[] = [];
+  private readonly geometries: THREE.BufferGeometry[] = [];
+  private readonly materials: THREE.Material[] = [];
+  private readonly counts: CityStats = { near: 0, mid: 0, far: 0, occluders: 0 };
+  /** LOD distances are measured from just ahead, halfway to the next rebuild. */
+  private lodX = 0;
+  private lodZ = 0;
 
   private readonly signMaterials = shopSigns();
   private readonly lampGlass = new THREE.MeshStandardMaterial({ color: '#4a3d2c', emissive: '#ffb347' });
   private readonly plazaGlass = new THREE.MeshStandardMaterial({ color: '#53482f', emissive: '#ffd58a' });
+  private readonly pavement: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
 
   private readonly lampLights = [new THREE.PointLight('#ffa23c', 0, 14, 1.2), new THREE.PointLight('#ffa23c', 0, 14, 1.2)];
   private readonly rainStreaks: THREE.LineSegments;
@@ -93,12 +132,12 @@ export class CityStreamer {
     this.sway.add(this.turn);
     this.turn.add(this.content);
 
-    const pavementBase = new THREE.Mesh(
+    this.pavement = new THREE.Mesh(
       new THREE.PlaneGeometry(700, 700).rotateX(-Math.PI / 2),
       new THREE.MeshStandardMaterial({ color: '#837a6e', roughness: 0.96 }),
     );
-    pavementBase.position.y = ROAD - 0.05;
-    this.sway.add(pavementBase);
+    this.pavement.position.y = ROAD - 0.05;
+    this.sway.add(this.pavement);
 
     for (const building of route.buildings) {
       const key = `${Math.floor(building.x / HASH_CELL)},${Math.floor(building.z / HASH_CELL)}`;
@@ -110,50 +149,73 @@ export class CityStreamer {
     this.road = new RoadRibbon(this.content, route);
     this.landmarks = new Landmarks(this.content, route);
 
-    const box = new THREE.BoxGeometry(1, 1, 1);
-    const cylinder = new THREE.CylinderGeometry(1, 1, 1, 9);
-    const blob = new THREE.IcosahedronGeometry(1, 2);
-    const frond = new THREE.SphereGeometry(1, 8, 6).translate(0, 0, 0.92);
-    const sag = new THREE.TubeGeometry(
-      new THREE.QuadraticBezierCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -0.75, 0.5), new THREE.Vector3(0, 0, 1)),
-      10,
-      0.014,
-      3,
+    const geometry = <T extends THREE.BufferGeometry>(g: T): T => (this.geometries.push(g), g);
+    const material = <T extends THREE.Material>(m: T): T => (this.materials.push(m), m);
+    const box = geometry(new THREE.BoxGeometry(1, 1, 1));
+    const cylinder = geometry(new THREE.CylinderGeometry(1, 1, 1, 9));
+    const blob = geometry(new THREE.IcosahedronGeometry(1, 2));
+    const frond = geometry(new THREE.SphereGeometry(1, 8, 6).translate(0, 0, 0.92));
+    const midCylinder = geometry(new THREE.CylinderGeometry(1, 1, 1, 5, 1, true));
+    const midBlob = geometry(new THREE.IcosahedronGeometry(1, 1));
+    const midFrond = geometry(new THREE.SphereGeometry(1, 5, 4).translate(0, 0, 0.92));
+    const sag = geometry(
+      new THREE.TubeGeometry(
+        new THREE.QuadraticBezierCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -0.75, 0.5), new THREE.Vector3(0, 0, 1)),
+        10,
+        0.014,
+        3,
+      ),
     );
     const matte = (color: string, roughness = 0.9, metalness = 0) =>
-      new THREE.MeshStandardMaterial({ color, roughness, metalness });
+      material(new THREE.MeshStandardMaterial({ color, roughness, metalness }));
     const white = matte('#ffffff', 0.85);
     const concrete = matte('#9b958c', 0.95);
     const metal = matte('#4a4744', 0.7, 0.3);
-    const shadowed = { castShadow: true };
-    const pool = (geometry: THREE.BufferGeometry, material: THREE.Material, capacity: number, options = {}) =>
-      new InstancePool(this.content, geometry, material, capacity, options);
+    const bark = matte('#5a4534', 1);
+    const shedPaint = matte('#2f6f78', 0.6);
+    const facades = [facadeMaterial('shopfront'), facadeMaterial('midrise'), facadeMaterial('glass')].map(material);
+    const skyline = material(new THREE.MeshLambertMaterial());
+    for (const m of [...this.signMaterials, this.lampGlass, this.plazaGlass]) material(m);
 
-    this.walls = [
-      pool(box, facadeMaterial('shopfront'), 2200, shadowed),
-      pool(box, facadeMaterial('midrise'), 900, shadowed),
-      pool(box, facadeMaterial('glass'), 500, shadowed),
-    ];
-    this.parapets = pool(box, concrete, 3000, shadowed);
-    this.storefronts = pool(box, matte('#2f2a27', 0.5, 0.2), 700);
-    this.awnings = pool(box, white, 700, shadowed);
-    this.signs = this.signMaterials.map((material) => pool(box, material, 140));
-    this.trunks = pool(cylinder, matte('#5a4534', 1), 500, shadowed);
-    this.canopies = pool(blob, white, 2600, shadowed);
-    this.fronds = pool(frond, white, 1400, shadowed);
-    this.poles = pool(cylinder, concrete, 160, shadowed);
-    this.bars = pool(box, metal, 900, shadowed);
-    this.wires = pool(sag, metal, 320, shadowed);
-    this.lampGlows = pool(box, this.lampGlass, 100);
-    this.plazaGlows = pool(blob, this.plazaGlass, 300);
-    this.shedRoofs = pool(box, matte('#2f6f78', 0.6), 20, shadowed);
+    const track = (pool: BucketedPool, castShadow: boolean): BucketedPool => {
+      this.pools.push(...pool.pools);
+      if (castShadow) this.casters.push(...pool.pools.map((p) => p.mesh));
+      return pool;
+    };
+    const bucketed = (g: THREE.BufferGeometry, m: THREE.Material, capacity: number, castShadow = false) =>
+      track(new BucketedPool(this.frame, this.content, g, m, capacity, { castShadow }), castShadow);
+    const single = (g: THREE.BufferGeometry, m: THREE.Material, capacity: number, castShadow = false) => {
+      const pool = new InstancePool(this.content, g, m, capacity, { castShadow });
+      this.pools.push(pool);
+      if (castShadow) this.casters.push(pool.mesh);
+      return pool;
+    };
+    // Capacities are per wedge.
+    const tier = (near: boolean): TierPools => ({
+      walls: facades.map((m, kind) => bucketed(box, m, [700, 300, 200][kind]!, near)),
+      parapets: bucketed(box, concrete, 900, near),
+      trunks: bucketed(near ? cylinder : midCylinder, bark, 200, near),
+      canopies: bucketed(near ? blob : midBlob, white, 900, near),
+      fronds: bucketed(near ? frond : midFrond, white, 500, near),
+      poles: bucketed(cylinder, concrete, 80, near),
+      bars: bucketed(box, metal, 200, near),
+      shedRoofs: single(box, shedPaint, 20, near),
+    });
+    this.tiers = [tier(true), tier(false)];
+    this.farWalls = [700, 300, 300].map((capacity) => bucketed(box, skyline, capacity));
+    this.storefronts = bucketed(box, matte('#2f2a27', 0.5, 0.2), 300);
+    this.awnings = bucketed(box, white, 300, true);
+    this.wires = bucketed(sag, metal, 200, true);
+    this.signs = this.signMaterials.map((m) => single(box, m, 140));
+    this.lampGlows = single(box, this.lampGlass, 100);
+    this.plazaGlows = single(blob, this.plazaGlass, 300);
 
     this.group.add(...this.lampLights);
     this.rainStreaks = this.buildRain();
     this.group.add(this.rainStreaks);
   }
 
-  update(elapsed: number, physics: JeepPhysics, look: CityLook): void {
+  update(elapsed: number, physics: JeepPhysics, look: CityLook, sunDir: THREE.Vector3): void {
     const jeep = physics.pose;
     Object.assign(this.jeep, jeep);
     if (Number.isNaN(this.builtAt) || Math.abs(this.route.delta(this.builtAt, physics.s)) > REBUILD_EVERY) {
@@ -165,6 +227,7 @@ export class CityStreamer {
     this.sway.rotation.set(-physics.pitch * 0.5, 0, -physics.roll * 0.7);
     this.turn.rotation.y = jeep.heading;
     this.content.position.set(this.origin.x - jeep.x, 0, this.origin.y - jeep.z);
+    this.gateShadows(sunDir);
 
     facadeUniforms.uWindowGlow.value = look.windowGlow;
     for (const material of this.signMaterials) material.emissiveIntensity = look.windowGlow * 0.55;
@@ -183,6 +246,50 @@ export class CityStreamer {
   /** Forces a full rebuild on the next frame (after a route jump). */
   invalidate(): void {
     this.builtAt = Number.NaN;
+  }
+
+  get stats(): Readonly<CityStats> {
+    this.counts.occluders = this.occluders.length;
+    return this.counts;
+  }
+
+  /** Every streamed instance pool, for culling statistics. */
+  get instancePools(): readonly InstancePool[] {
+    return this.pools;
+  }
+
+  dispose(): void {
+    for (const pool of this.pools) pool.dispose();
+    this.road.dispose();
+    this.landmarks.dispose();
+    for (const geometry of this.geometries) geometry.dispose();
+    for (const sign of this.signMaterials) sign.map?.dispose();
+    for (const material of this.materials) material.dispose();
+    this.pavement.geometry.dispose();
+    this.pavement.material.dispose();
+    this.rainStreaks.geometry.dispose();
+    (this.rainStreaks.material as THREE.Material).dispose();
+    this.group.removeFromParent();
+  }
+
+  /** Puts every landmark in the scene (or back out), so its buffers can be uploaded up front. */
+  stageLandmarks(all: boolean): void {
+    this.landmarks.stage(all);
+    if (!all) this.invalidate();
+  }
+
+  /**
+   * Shadows only matter if they can reach the cabin, so wedges lying wholly
+   * down-sun (including the blind side behind the bench) skip the shadow pass.
+   */
+  private gateShadows(sunDir: THREE.Vector3): void {
+    const flat = Math.hypot(sunDir.x, sunDir.z) || 1;
+    for (const mesh of this.casters) {
+      const sphere = mesh.boundingSphere!;
+      if (!mesh.visible) continue;
+      this.toCabin(sphere.center.x + this.origin.x, sphere.center.z + this.origin.y, scratch);
+      mesh.castShadow = (scratch.x * sunDir.x + scratch.z * sunDir.z) / flat + sphere.radius > -SHADOW_BEHIND;
+    }
   }
 
   /** Cabin-space point of a world position. */
@@ -231,32 +338,27 @@ export class CityStreamer {
     const cx = this.pose.x;
     const cz = this.pose.z;
 
+    this.frame.heading = jeep.heading;
+    this.route.pose(s + REBUILD_EVERY / 2, this.pose);
+    this.lodX = this.pose.x;
+    this.lodZ = this.pose.z;
+
     this.occluders = [];
     this.lamps = [];
-    const pools = [
-      ...this.walls,
-      this.parapets,
-      this.storefronts,
-      this.awnings,
-      ...this.signs,
-      this.trunks,
-      this.canopies,
-      this.fronds,
-      this.poles,
-      this.bars,
-      this.wires,
-      this.lampGlows,
-      this.plazaGlows,
-      this.shedRoofs,
-    ];
-    for (const p of pools) p.begin();
+    this.counts.near = this.counts.mid = this.counts.far = 0;
+    for (const p of this.pools) p.begin();
 
     this.road.rebuild(s, jx, jz);
     this.streamBuildings(cx, cz, jx, jz);
     this.streamRoadside(s, jx, jz);
     this.landmarks.rebuild(jx, jz, jx, jz, this.occluders);
 
-    for (const p of pools) p.commit();
+    for (const p of this.pools) p.commit();
+  }
+
+  private tierAt(x: number, z: number): Tier {
+    const distance = Math.hypot(x - this.lodX, z - this.lodZ);
+    return distance < NEAR ? 0 : distance < FAR ? 1 : 2;
   }
 
   private nearbyBuildings(x: number, z: number, radius: number, visit: (b: BuildingPrism) => void): void {
@@ -272,7 +374,9 @@ export class CityStreamer {
   private streamBuildings(cx: number, cz: number, jx: number, jz: number): void {
     // Nearest first, so a full pool drops only the far ones.
     const found: BuildingPrism[] = [];
-    this.nearbyBuildings(cx, cz, BUILDING_RADIUS, (b) => found.push(b));
+    this.nearbyBuildings(cx, cz, BUILDING_RADIUS, (b) => {
+      if (Math.hypot(b.x - jx, b.z - jz) < REACH) found.push(b);
+    });
     found.sort((a, b) => (a.x - jx) ** 2 + (a.z - jz) ** 2 - ((b.x - jx) ** 2 + (b.z - jz) ** 2));
     for (const b of found) this.building(b, Math.hypot(b.x - jx, b.z - jz));
   }
@@ -284,13 +388,30 @@ export class CityStreamer {
     const kind = clamp(b.kind, 0, 2);
     const palette = FACADE_COLORS[kind]!;
     const color = palette[Math.floor(hash(seed, 1) * palette.length)]!;
-    this.walls[kind]!.add(b.x - ox, ROAD + b.h / 2, b.z - oz, b.w, b.h, b.d, b.rot, color);
-    this.parapets.add(b.x - ox, ROAD + b.h + 0.12, b.z - oz, b.w + 0.15, 0.24, b.d + 0.15, b.rot);
-    if (kind === 2 && b.h > 25) {
-      this.parapets.add(b.x - ox, ROAD + b.h + 1.4, b.z - oz, b.w * 0.45, 2.4, b.d * 0.45, b.rot);
-    }
+    const tier = this.tierAt(b.x, b.z);
+    const x = b.x - ox;
+    const z = b.z - oz;
     if (distance < 110) this.occluders.push(occluder(b.x, b.z, b.w, b.d, b.rot, ROAD, ROAD + b.h));
-    if (kind !== 2 && distance < 100 && b.h > 3.4) this.shopfront(b, seed);
+
+    if (tier === 2) {
+      this.counts.far++;
+      this.farWalls[kind]!.add(x, ROAD + b.h / 2, z, b.w, b.h, b.d, b.rot, color);
+      return;
+    }
+    const pools = this.tiers[tier];
+    pools.walls[kind]!.add(x, ROAD + b.h / 2, z, b.w, b.h, b.d, b.rot, color);
+    if (tier === 0 || hash(seed, 6) < 0.35) {
+      pools.parapets.add(x, ROAD + b.h + 0.12, z, b.w + 0.15, 0.24, b.d + 0.15, b.rot);
+    }
+    if (kind === 2 && b.h > 25) {
+      pools.parapets.add(x, ROAD + b.h + 1.4, z, b.w * 0.45, 2.4, b.d * 0.45, b.rot);
+    }
+    if (tier === 1) {
+      this.counts.mid++;
+      return;
+    }
+    this.counts.near++;
+    if (kind !== 2 && b.h > 3.4) this.shopfront(b, seed);
   }
 
   /** Awning, sign and dark ground floor on whichever face looks onto a road. */
@@ -427,38 +548,48 @@ export class CityStreamer {
     }
   }
 
-  private trunk(x: number, z: number, radius: number, height: number): void {
-    this.trunks.add(x - this.origin.x, ROAD + height / 2, z - this.origin.y, radius, height, radius);
+  private trunk(pools: TierPools, x: number, z: number, radius: number, height: number): void {
+    pools.trunks.add(x - this.origin.x, ROAD + height / 2, z - this.origin.y, radius, height, radius);
   }
 
   private acacia(x: number, z: number, scale: number, seed: number, near: boolean): void {
     const height = 3.1 * scale;
-    this.trunk(x, z, 0.14 * scale, height);
+    if (near) this.occluders.push(occluder(x, z, 2.8 * scale, 2.8 * scale, 0, ROAD + height - 0.3, ROAD + height + 1.3 * scale, 0.7));
+    const tier = this.tierAt(x, z);
+    if (tier === 2) return;
+    const pools = this.tiers[tier];
+    this.trunk(pools, x, z, 0.14 * scale, height);
     const color = LEAF_COLORS[Math.floor(hash(seed, 9) * LEAF_COLORS.length)]!;
-    for (let i = 0; i < 6; i++) {
-      this.canopies.add(
+    // Mid-tier crowns use fewer, slightly fuller clumps.
+    const clumps = tier === 0 ? 6 : 4;
+    const fill = tier === 0 ? 1 : 1.18;
+    for (let i = 0; i < clumps; i++) {
+      pools.canopies.add(
         x - this.origin.x + (hash(seed, i, 1) - 0.5) * 2.6 * scale,
         ROAD + height + (hash(seed, i, 2) - 0.15) * 1.1 * scale,
         z - this.origin.y + (hash(seed, i, 3) - 0.5) * 2.6 * scale,
-        (0.7 + hash(seed, i, 4) * 0.6) * scale,
-        (0.45 + hash(seed, i, 5) * 0.3) * scale,
-        (0.7 + hash(seed, i, 6) * 0.6) * scale,
+        (0.7 + hash(seed, i, 4) * 0.6) * scale * fill,
+        (0.45 + hash(seed, i, 5) * 0.3) * scale * fill,
+        (0.7 + hash(seed, i, 6) * 0.6) * scale * fill,
         0,
         color,
       );
     }
-    if (near) this.occluders.push(occluder(x, z, 2.8 * scale, 2.8 * scale, 0, ROAD + height - 0.3, ROAD + height + 1.3 * scale, 0.7));
   }
 
   private palm(x: number, z: number, scale: number, seed: number, near: boolean): void {
     const height = 5.4 * scale;
-    this.trunk(x, z, 0.11 * scale, height);
-    const color = LEAF_COLORS[Math.floor(hash(seed, 11) * LEAF_COLORS.length)]!;
-    for (let i = 0; i < 8; i++) {
-      const yaw = (i / 8) * Math.PI * 2 + hash(seed, i);
-      this.fronds.add(x - this.origin.x, ROAD + height, z - this.origin.y, 0.28 * scale, 0.05, 1.15 * scale, yaw, color, 0.12 + hash(seed, i, 2) * 0.4);
-    }
     if (near) this.occluders.push(occluder(x, z, 2.4 * scale, 2.4 * scale, 0, ROAD + height - 0.7, ROAD + height + 0.4, 0.5));
+    const tier = this.tierAt(x, z);
+    if (tier === 2) return;
+    const pools = this.tiers[tier];
+    this.trunk(pools, x, z, 0.11 * scale, height);
+    const color = LEAF_COLORS[Math.floor(hash(seed, 11) * LEAF_COLORS.length)]!;
+    const count = tier === 0 ? 8 : 6;
+    for (let i = 0; i < count; i++) {
+      const yaw = (i / count) * Math.PI * 2 + hash(seed, i);
+      pools.fronds.add(x - this.origin.x, ROAD + height, z - this.origin.y, 0.28 * scale, 0.05, 1.15 * scale, yaw, color, 0.12 + hash(seed, i, 2) * 0.4);
+    }
   }
 
   private utilityPole(at: number, near: boolean): void {
@@ -467,10 +598,14 @@ export class CityStreamer {
     const x = here.x - this.origin.x;
     const z = here.z - this.origin.y;
     const yaw = Math.PI - here.heading;
-    this.poles.add(x, ROAD + 3.7, z, 0.11, 7.4, 0.11);
-    this.bars.add(x, ROAD + 6.9, z, 1.5, 0.09, 0.09, yaw);
-    this.bars.add(x, ROAD + 6.3, z, 1.0, 0.08, 0.08, yaw);
     if (near) this.occluders.push(occluder(here.x, here.z, 0.26, 0.26, 0, ROAD, ROAD + 7.4, 0.5));
+    const tier = this.tierAt(here.x, here.z);
+    if (tier === 2) return;
+    const pools = this.tiers[tier];
+    pools.poles.add(x, ROAD + 3.7, z, 0.11, 7.4, 0.11);
+    pools.bars.add(x, ROAD + 6.9, z, 1.5, 0.09, 0.09, yaw);
+    pools.bars.add(x, ROAD + 6.3, z, 1.0, 0.08, 0.08, yaw);
+    if (tier !== 0) return;
 
     const next = this.route.offset(at + STATION * 3, lateral, this.pose);
     const dx = next.x - here.x;
@@ -493,8 +628,11 @@ export class CityStreamer {
     const ix = -side * Math.cos(base.heading);
     const iz = -side * Math.sin(base.heading);
     const yaw = -base.heading;
-    this.poles.add(x, ROAD + 3, z, 0.07, 6, 0.07);
-    this.bars.add(x + ix * 0.6, ROAD + 5.95, z + iz * 0.6, 1.25, 0.08, 0.08, yaw);
+    const tier = this.tierAt(base.x, base.z);
+    if (tier !== 2) {
+      this.tiers[tier].poles.add(x, ROAD + 3, z, 0.07, 6, 0.07);
+      this.tiers[tier].bars.add(x + ix * 0.6, ROAD + 5.95, z + iz * 0.6, 1.25, 0.08, 0.08, yaw);
+    }
     this.lampGlows.add(x + ix * 1.2, ROAD + 5.86, z + iz * 1.2, 0.42, 0.14, 0.24, yaw);
     this.lamps.push({ x: base.x + ix * 1.2, z: base.z + iz * 1.2, side: side > 0 ? 0 : 1 });
   }
@@ -507,9 +645,10 @@ export class CityStreamer {
     const yaw = Math.PI - base.heading;
     const fx = Math.sin(base.heading);
     const fz = -Math.cos(base.heading);
-    for (const along of [-1.6, 1.6]) this.bars.add(x + fx * along, ROAD + 1.3, z + fz * along, 0.09, 2.5, 0.09, yaw);
-    this.shedRoofs.add(x - Math.cos(base.heading) * 0.35, ROAD + 2.6, z - Math.sin(base.heading) * 0.35, 1.5, 0.12, 3.8, yaw);
-    this.bars.add(x, ROAD + 0.55, z, 0.4, 0.08, 2.6, yaw);
+    const pools = this.tiers[this.tierAt(base.x, base.z) === 0 ? 0 : 1];
+    for (const along of [-1.6, 1.6]) pools.bars.add(x + fx * along, ROAD + 1.3, z + fz * along, 0.09, 2.5, 0.09, yaw);
+    pools.shedRoofs.add(x - Math.cos(base.heading) * 0.35, ROAD + 2.6, z - Math.sin(base.heading) * 0.35, 1.5, 0.12, 3.8, yaw);
+    pools.bars.add(x, ROAD + 0.55, z, 0.4, 0.08, 2.6, yaw);
   }
 
   private updateLamps(look: CityLook): void {

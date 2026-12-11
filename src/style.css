@@ -81,6 +81,28 @@ body.idle .viewport:not(.dragging) { cursor: none; }
 .minimap .jeep .halo { fill: var(--accent); opacity: 0.22; }
 .minimap figcaption { font-size: 9px; text-align: center; color: var(--ink-dim); opacity: 0.8; }
 
+/* Asked for explicitly, so it stays put while the rest of the HUD sleeps. */
+.perf {
+  position: absolute;
+  left: var(--gap);
+  bottom: calc(var(--gap) + 52px);
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 1px 14px;
+  padding: 9px 13px;
+  border-radius: 12px;
+  background: var(--glass);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font: 11px/1.45 ui-monospace, 'SF Mono', Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.perf[hidden] { display: none; }
+.perf dt { color: var(--ink-dim); }
+.perf dd { text-align: right; white-space: nowrap; }
+.perf-toggle { width: 100%; margin-top: 6px; }
+
 .group { display: flex; gap: 2px; padding: 4px; }
 
 button {
@@ -201,6 +223,7 @@ button.lugar.requested {
   .bottom-left { bottom: calc(var(--gap) + 96px); }
   .bottom-right { left: var(--gap); flex-direction: column-reverse; align-items: flex-start; }
   .datestamp { bottom: calc(var(--gap) + 150px); }
+  .perf { bottom: calc(var(--gap) + 146px); }
   .toast { bottom: calc(var(--gap) + 146px); }
   .top-left .ride-status, .top-left .route-dir { display: none; }
   .top-left { max-width: calc(100vw - 2 * var(--gap)); font-size: 12px; }

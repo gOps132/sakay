@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { disposeObject } from '../engine/Engine';
 import type { JeepPhysics } from '../engine/JeepPhysics';
 import { Spring2, randRange } from '../engine/Spring';
 import { createFilmMaterial, createRainGlassMaterial, type FilmUniforms, type RainUniforms } from '../shaders/windows';
@@ -89,6 +90,11 @@ export class JeepInterior {
     this.buildHammer();
     this.buildDoor();
     this.buildCab();
+  }
+
+  dispose(): void {
+    disposeObject(this.group);
+    this.group.removeFromParent();
   }
 
   step(dt: number, physics: JeepPhysics): void {

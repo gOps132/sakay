@@ -29,6 +29,7 @@ interface Strip {
   breaks: boolean;
   /** Only draw every other row (lane dashes). */
   dashed?: boolean;
+  mesh: THREE.Mesh;
   geometry: THREE.BufferGeometry;
 }
 
@@ -44,6 +45,8 @@ export class RoadRibbon {
   private readonly strips: Strip[] = [];
   private readonly crossStreets: InstancePool;
   private readonly zebra: InstancePool;
+  private readonly quad: THREE.PlaneGeometry;
+  private readonly materials: THREE.Material[];
   private readonly pose = createRoutePose();
 
   constructor(
@@ -74,11 +77,11 @@ export class RoadRibbon {
       geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
       geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(ROWS * 2 * 2), 2));
       geometry.setIndex(new THREE.BufferAttribute(new Uint16Array((ROWS - 1) * 6), 1));
+      geometry.boundingSphere = new THREE.Sphere();
       const mesh = new THREE.Mesh(geometry, material);
-      mesh.frustumCulled = false;
       mesh.receiveShadow = true;
       parent.add(mesh);
-      this.strips.push({ left, right, y, breaks, dashed, geometry });
+      this.strips.push({ left, right, y, breaks, dashed, mesh, geometry });
     };
 
     strip(this.material, LATERAL.roadLeft, LATERAL.roadRight, ROAD);
@@ -89,9 +92,10 @@ export class RoadRibbon {
     strip(yellow, 2.3, 2.44, ROAD + 0.008, true);
     strip(paint, LATERAL.centre - 0.08, LATERAL.centre + 0.08, ROAD + 0.01, true, true);
 
-    const quad = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-    this.crossStreets = new InstancePool(parent, quad, this.material, 24, { receiveShadow: true });
-    this.zebra = new InstancePool(parent, quad, paint, 400);
+    this.materials = [this.material, paint, yellow, pavement, kerb];
+    this.quad = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+    this.crossStreets = new InstancePool(parent, this.quad, this.material, 24, { receiveShadow: true });
+    this.zebra = new InstancePool(parent, this.quad, paint, 400);
 
     this.findJunctions();
   }
@@ -145,6 +149,7 @@ export class RoadRibbon {
       position.needsUpdate = true;
       uv.needsUpdate = true;
       index.needsUpdate = true;
+      strip.geometry.computeBoundingSphere();
     }
 
     this.crossStreets.begin();
@@ -164,6 +169,18 @@ export class RoadRibbon {
     }
     this.crossStreets.commit();
     this.zebra.commit();
+  }
+
+  dispose(): void {
+    for (const strip of this.strips) {
+      strip.mesh.removeFromParent();
+      strip.geometry.dispose();
+    }
+    this.crossStreets.dispose();
+    this.zebra.dispose();
+    this.quad.dispose();
+    this.material.map?.dispose();
+    for (const material of this.materials) material.dispose();
   }
 
   setWetness(rain: number): void {

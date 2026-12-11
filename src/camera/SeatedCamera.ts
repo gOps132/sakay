@@ -98,13 +98,16 @@ export class SeatedCamera {
   }
 
   step(dt: number, physics: JeepPhysics): void {
+    // Springs live on the fixed step: a long frame would blow them up.
+    this.yaw.step(dt, this.yawTarget);
+    this.pitch.step(dt, this.pitchTarget);
     this.head.step(dt, physics.inertiaX * 0.012, -Math.abs(physics.inertiaZ) * 0.002, physics.inertiaZ * 0.016);
   }
 
   update(dt: number, physics: JeepPhysics): void {
     this.time += dt;
-    const yaw = this.yaw.step(dt, this.yawTarget);
-    const pitch = this.pitch.step(dt, this.pitchTarget);
+    const yaw = this.yaw.value;
+    const pitch = this.pitch.value;
     const ease = 1 - Math.exp(-3 * dt);
     this.parallax.lerp(this.pointer, ease);
 

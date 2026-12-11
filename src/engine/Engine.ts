@@ -51,16 +51,43 @@ export class Engine {
     this.client = client;
     window.addEventListener('resize', this.onResize, { signal: this.abort.signal });
     this.onResize();
+    this.resume();
+  }
+
+  /** Stops the animation loop; `advance` still steps and draws on demand. */
+  pause(): void {
+    cancelAnimationFrame(this.frameHandle);
+    this.frameHandle = 0;
+  }
+
+  resume(): void {
+    if (this.frameHandle) return;
     this.lastTime = performance.now();
     this.frameHandle = requestAnimationFrame(this.tick);
   }
 
-  dispose(scene?: THREE.Scene): void {
-    cancelAnimationFrame(this.frameHandle);
+  /** One frame of `dt` seconds: fixed simulation steps, then update and draw. */
+  advance(dt: number): void {
+    if (!this.client) return;
+    this.elapsed += dt;
+    this.accumulator += dt;
+
+    while (this.accumulator >= FIXED_DT) {
+      this.client.fixedUpdate(FIXED_DT);
+      this.accumulator -= FIXED_DT;
+    }
+
+    this.client.update(dt, this.elapsed);
+    this.client.render();
+  }
+
+  /** The client must free its own GPU resources before calling this. */
+  dispose(): void {
+    this.pause();
     this.abort.abort();
     this.client = null;
-    if (scene) disposeObject(scene);
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
   }
 
@@ -73,20 +100,9 @@ export class Engine {
 
   private readonly tick = (now: number): void => {
     this.frameHandle = requestAnimationFrame(this.tick);
-    if (!this.client) return;
-
     const dt = Math.min(MAX_FRAME_DT, Math.max(0, (now - this.lastTime) / 1000));
     this.lastTime = now;
-    this.elapsed += dt;
-    this.accumulator += dt;
-
-    while (this.accumulator >= FIXED_DT) {
-      this.client.fixedUpdate(FIXED_DT);
-      this.accumulator -= FIXED_DT;
-    }
-
-    this.client.update(dt, this.elapsed);
-    this.client.render();
+    this.advance(dt);
   };
 }
 

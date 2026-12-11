@@ -13,6 +13,31 @@ import { createRimMaterial } from './materials';
 const ROAD = CABIN.road;
 const BEHIND = 80;
 const AHEAD = 220;
+/** Only traffic and walkers this close cast shadows. */
+const SHADOW_RANGE = 55;
+/** Past this, walkers become still silhouettes without swinging limbs. */
+const SILHOUETTE_RANGE = 75;
+/** Casters this far down-sun of the cabin cannot shade it. */
+const SHADOW_BEHIND = 6;
+
+/** What the current frame can actually see. */
+export interface StreetView {
+  frustum: THREE.Frustum;
+  sunDir: THREE.Vector3;
+}
+
+interface WalkerPools {
+  torsos: InstancePool;
+  heads: InstancePool;
+  legs: InstancePool;
+  arms: InstancePool;
+}
+
+export interface StreetStats {
+  /** Drawn this frame, either on screen or shading the cabin. */
+  vehicles: number;
+  walkers: number;
+}
 
 type VehicleKind = 'car' | 'taxi' | 'motorbike' | 'truck' | 'jeepney' | 'oldjeepney';
 type Lane = 'oncoming' | 'overtaking' | 'leading';
@@ -83,13 +108,18 @@ export class StreetLife {
   private readonly group = new THREE.Group();
   private readonly vehicles: Vehicle[] = [];
   private readonly walkers: Walker[] = [];
-  private readonly bodies = new Map<VehicleKind, InstancePool>();
+  /** [casting, not casting] */
+  private readonly bodies = [new Map<VehicleKind, InstancePool>(), new Map<VehicleKind, InstancePool>()] as const;
   private readonly lamps = new Map<VehicleKind, InstancePool>();
   private readonly beams: InstancePool;
-  private readonly torsos: InstancePool;
-  private readonly heads: InstancePool;
-  private readonly legs: InstancePool;
-  private readonly arms: InstancePool;
+  /** [casting, not casting] */
+  private readonly people: [WalkerPools, WalkerPools];
+  private readonly silhouettes: { torsos: InstancePool; heads: InstancePool; stance: InstancePool };
+  private readonly pools: InstancePool[] = [];
+  private readonly geometries: THREE.BufferGeometry[] = [];
+  private readonly materials: THREE.Material[] = [];
+  private readonly counts: StreetStats = { vehicles: 0, walkers: 0 };
+  private readonly sphere = new THREE.Sphere();
   private readonly lampMaterial = new THREE.MeshBasicMaterial({ vertexColors: true });
   private readonly beamMaterial: THREE.MeshBasicMaterial;
   private readonly sweep = new THREE.PointLight('#ffeccc', 0, 11, 1.4);
@@ -104,12 +134,22 @@ export class StreetLife {
     city.content.add(this.group);
     city.group.add(this.sweep);
 
+    const geometry = <T extends THREE.BufferGeometry>(g: T): T => (this.geometries.push(g), g);
+    const pool = (g: THREE.BufferGeometry, material: THREE.Material, capacity: number, castShadow = false) => {
+      const made = new InstancePool(this.group, g, material, capacity, { castShadow });
+      this.pools.push(made);
+      return made;
+    };
+
     const paint = createRimMaterial({ vertexColors: true, roughness: 0.4, metalness: 0.25 }, 0.5);
     for (const kind of ['car', 'taxi', 'motorbike', 'truck', 'jeepney', 'oldjeepney'] as const) {
       const { body, lights } = vehicleGeometry(kind);
+      geometry(body);
+      geometry(lights);
       const capacity = FLEET.filter(([k]) => k === kind).length;
-      this.bodies.set(kind, new InstancePool(this.group, body, paint, capacity, { castShadow: true }));
-      this.lamps.set(kind, new InstancePool(this.group, lights, this.lampMaterial, capacity));
+      this.bodies[0].set(kind, pool(body, paint, capacity, true));
+      this.bodies[1].set(kind, pool(body, paint, capacity));
+      this.lamps.set(kind, pool(lights, this.lampMaterial, capacity));
     }
     this.beamMaterial = new THREE.MeshBasicMaterial({
       color: '#ffe9bd',
@@ -118,19 +158,27 @@ export class StreetLife {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    this.beams = new InstancePool(this.group, new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), this.beamMaterial, FLEET.length);
+    this.beams = pool(geometry(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)), this.beamMaterial, FLEET.length);
 
     const clay = createRimMaterial({ color: '#ffffff', roughness: 0.75 }, 0.8);
-    const torso = new THREE.CapsuleGeometry(0.17, 0.36, 6, 16).scale(1, 1, 0.7);
-    const head = new THREE.SphereGeometry(0.115, 18, 14).scale(0.94, 1.08, 1);
+    this.materials.push(paint, this.lampMaterial, this.beamMaterial, clay);
+    const torso = geometry(new THREE.CapsuleGeometry(0.17, 0.36, 6, 16).scale(1, 1, 0.7));
+    const head = geometry(new THREE.SphereGeometry(0.115, 18, 14).scale(0.94, 1.08, 1));
     // Limbs hang from their pivot so a pitch swings them naturally.
-    const leg = new THREE.CapsuleGeometry(0.068, 0.68, 4, 10).translate(0, -0.4, 0);
-    const arm = new THREE.CapsuleGeometry(0.043, 0.47, 4, 8).translate(0, -0.27, 0);
-    const casts = { castShadow: true };
-    this.torsos = new InstancePool(this.group, torso, clay, WALKERS, casts);
-    this.heads = new InstancePool(this.group, head, clay, WALKERS, casts);
-    this.legs = new InstancePool(this.group, leg, clay, WALKERS * 2, casts);
-    this.arms = new InstancePool(this.group, arm, clay, WALKERS * 2);
+    const leg = geometry(new THREE.CapsuleGeometry(0.068, 0.68, 4, 10).translate(0, -0.4, 0));
+    const arm = geometry(new THREE.CapsuleGeometry(0.043, 0.47, 4, 8).translate(0, -0.27, 0));
+    const walkerPools = (casts: boolean): WalkerPools => ({
+      torsos: pool(torso, clay, WALKERS, casts),
+      heads: pool(head, clay, WALKERS, casts),
+      legs: pool(leg, clay, WALKERS * 2, casts),
+      arms: pool(arm, clay, WALKERS * 2),
+    });
+    this.people = [walkerPools(true), walkerPools(false)];
+    this.silhouettes = {
+      torsos: pool(geometry(new THREE.CapsuleGeometry(0.19, 0.34, 2, 6).scale(1, 1, 0.7)), clay, WALKERS),
+      heads: pool(geometry(new THREE.SphereGeometry(0.115, 6, 5)), clay, WALKERS),
+      stance: pool(geometry(new THREE.CylinderGeometry(0.13, 0.1, 0.82, 6).scale(1, 1, 0.6).translate(0, -0.41, 0)), clay, WALKERS),
+    };
 
     for (const [kind, lane] of FLEET) {
       this.vehicles.push({
@@ -173,10 +221,43 @@ export class StreetLife {
     this.walkers.forEach((w, i) => this.spawnWalker(w, s, randRange(-BEHIND, AHEAD), i));
   }
 
-  update(dt: number, physics: JeepPhysics, look: StreetLook): void {
+  update(dt: number, physics: JeepPhysics, look: StreetLook, view: StreetView): void {
     this.time += dt;
-    this.updateVehicles(dt, physics, look);
-    this.updateWalkers(dt, physics);
+    this.counts.vehicles = this.counts.walkers = 0;
+    for (const pool of this.pools) pool.begin();
+    this.updateVehicles(dt, physics, look, view);
+    this.updateWalkers(dt, physics, view);
+    for (const pool of this.pools) pool.commit();
+  }
+
+  get stats(): Readonly<StreetStats> {
+    return this.counts;
+  }
+
+  get instancePools(): readonly InstancePool[] {
+    return this.pools;
+  }
+
+  dispose(): void {
+    for (const pool of this.pools) pool.dispose();
+    for (const geometry of this.geometries) geometry.dispose();
+    this.beamMaterial.map?.dispose();
+    for (const material of this.materials) material.dispose();
+    this.group.removeFromParent();
+    this.sweep.removeFromParent();
+  }
+
+  /** True when a cabin-space sphere touches the camera frustum. */
+  private onScreen(x: number, z: number, radius: number, view: StreetView): boolean {
+    this.sphere.center.set(x, ROAD + 1.2, z);
+    // The street rolls and pitches with the suspension, more so far away.
+    this.sphere.radius = radius + Math.hypot(x, z) * 0.03;
+    return view.frustum.intersectsSphere(this.sphere);
+  }
+
+  private canShade(x: number, z: number, view: StreetView): boolean {
+    const { x: sx, z: sz } = view.sunDir;
+    return Math.hypot(x, z) < SHADOW_RANGE && (x * sx + z * sz) / (Math.hypot(sx, sz) || 1) > -SHADOW_BEHIND;
   }
 
   /** Counts by kind of what is currently on the road (for diagnostics). */
@@ -207,11 +288,7 @@ export class StreetLife {
     }
   }
 
-  private updateVehicles(dt: number, physics: JeepPhysics, look: StreetLook): void {
-    for (const pool of this.bodies.values()) pool.begin();
-    for (const pool of this.lamps.values()) pool.begin();
-    this.beams.begin();
-
+  private updateVehicles(dt: number, physics: JeepPhysics, look: StreetLook, view: StreetView): void {
     const night = clamp(look.streetlight, 0, 1);
     // Overdriven lamps are what bloom and astigmatism pick up.
     this.lampMaterial.color.setScalar(0.7 + night * 7);
@@ -251,11 +328,18 @@ export class StreetLife {
       const bounce = Math.sin(this.time * 9 + v.speed * 7) * 0.008 * Math.min(1, speed);
       const x = pose.x - ox;
       const z = pose.z - oz;
-      this.bodies.get(v.kind)!.add(x, ROAD + bounce, z, 1, 1, 1, yaw, v.color, 0, lean);
-      this.lamps.get(v.kind)!.add(x, ROAD + bounce, z, 1, 1, 1, yaw, WHITE, 0, lean);
-      if (night > 0.05) {
-        const reach = LENGTH[v.kind] / 2 + 4;
-        this.beams.add(x + Math.sin(yaw) * reach, ROAD + 0.03, z + Math.cos(yaw) * reach, v.kind === 'motorbike' ? 1.1 : 2.2, 1, 8, yaw);
+      const cabin = this.city.toCabin(pose.x, pose.z, this.scratch);
+      const casts = this.canShade(cabin.x, cabin.z, view);
+      // The radius covers the headlight pool thrown ahead of the vehicle.
+      const seen = this.onScreen(cabin.x, cabin.z, LENGTH[v.kind] / 2 + (night > 0.05 ? 9 : 2), view);
+      if (seen || casts) {
+        this.counts.vehicles++;
+        this.bodies[casts ? 0 : 1].get(v.kind)!.add(x, ROAD + bounce, z, 1, 1, 1, yaw, v.color, 0, lean);
+        this.lamps.get(v.kind)!.add(x, ROAD + bounce, z, 1, 1, 1, yaw, WHITE, 0, lean);
+        if (night > 0.05) {
+          const reach = LENGTH[v.kind] / 2 + 4;
+          this.beams.add(x + Math.sin(yaw) * reach, ROAD + 0.03, z + Math.cos(yaw) * reach, v.kind === 'motorbike' ? 1.1 : 2.2, 1, 8, yaw);
+        }
       }
 
       if (v.lane === 'oncoming' && Math.abs(ds) < Math.abs(closest)) {
@@ -265,10 +349,6 @@ export class StreetLife {
       }
     }
     this.sweep.intensity = night * 9 * clamp(1 - Math.abs(closest) / 14, 0, 1);
-
-    for (const pool of this.bodies.values()) pool.commit();
-    for (const pool of this.lamps.values()) pool.commit();
-    this.beams.commit();
   }
 
   /** Re-rolls a new arrival's position until it isn't on top of another vehicle. */
@@ -325,11 +405,7 @@ export class StreetLife {
     w.hailer = false;
   }
 
-  private updateWalkers(dt: number, physics: JeepPhysics): void {
-    this.torsos.begin();
-    this.heads.begin();
-    this.legs.begin();
-    this.arms.begin();
+  private updateWalkers(dt: number, physics: JeepPhysics, view: StreetView): void {
     const { x: ox, y: oz } = this.city.origin;
 
     this.walkers.forEach((w, i) => {
@@ -358,12 +434,25 @@ export class StreetLife {
       const sideX = Math.cos(yaw);
       const sideZ = -Math.sin(yaw);
 
-      this.torsos.add(x, base + 1.15 * h, z, h, h, h, yaw, w.shirt);
-      this.heads.add(x, base + 1.62 * h, z, h, h, h, yaw, w.skin);
+      const cabin = this.city.toCabin(pose.x, pose.z, this.scratch);
+      const casts = this.canShade(cabin.x, cabin.z, view);
+      if (!casts && !this.onScreen(cabin.x, cabin.z, 1.5, view)) return;
+      this.counts.walkers++;
+
+      if (Math.hypot(cabin.x, cabin.z) > SILHOUETTE_RANGE) {
+        this.silhouettes.torsos.add(x, base + 1.15 * h, z, h, h, h, yaw, w.shirt);
+        this.silhouettes.heads.add(x, base + 1.62 * h, z, h, h, h, yaw, w.skin);
+        this.silhouettes.stance.add(x, base + 0.86 * h, z, h, h, h, yaw, w.pants);
+        return;
+      }
+
+      const parts = this.people[casts ? 0 : 1];
+      parts.torsos.add(x, base + 1.15 * h, z, h, h, h, yaw, w.shirt);
+      parts.heads.add(x, base + 1.62 * h, z, h, h, h, yaw, w.skin);
       for (const side of [1, -1]) {
-        this.legs.add(x + sideX * side * 0.09, base + 0.86 * h, z + sideZ * side * 0.09, h, h, h, yaw, w.pants, swing * side);
+        parts.legs.add(x + sideX * side * 0.09, base + 0.86 * h, z + sideZ * side * 0.09, h, h, h, yaw, w.pants, swing * side);
         const raised = side < 0 ? w.hail : 0;
-        this.arms.add(
+        parts.arms.add(
           x + sideX * side * 0.22,
           base + 1.4 * h,
           z + sideZ * side * 0.22,
@@ -377,11 +466,6 @@ export class StreetLife {
         );
       }
     });
-
-    this.torsos.commit();
-    this.heads.commit();
-    this.legs.commit();
-    this.arms.commit();
   }
 }
 

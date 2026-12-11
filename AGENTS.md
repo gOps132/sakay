@@ -18,6 +18,7 @@ npm install
 npm run dev          # Vite dev server, http://localhost:5173
 npx tsc --noEmit     # type-check only (run before every commit)
 npm run build        # type-check + production build into dist/
+npm run perf:soak    # 60+ min soak, GPU leak check and frame-rate gate (headless Chrome)
 npm run bake:route   # rebuild the route data (needs network; Overpass/OSRM)
 ```
 
@@ -32,12 +33,13 @@ src/
   engine/                Engine (fixed timestep), Spring, JeepPhysics (ride state machine)
   route/Route42E         the baked loop: poses, curvature, landmarks
   scene/                 JeepInterior, Figure + Passengers, CityStreamer + city/,
-                         StreetLife, Atmosphere, PostFX, StreakPass
-  shaders/               halation, streaks, analog finish, window film, sky, dust
+                         StreetLife, Atmosphere, PostFX, HalfResPass
+  shaders/               halation, scatter, streaks, analog finish, window film, sky, dust
   camera/SeatedCamera    seated point of view
   audio/                 SoundEngine, LofiSynth
-  ui/                    Hud, MiniMap
+  ui/                    Hud, MiniMap, PerfHud
 scripts/bake-42e.mjs     offline route bake (writes public/data/route42e.json)
+scripts/perf-soak.mjs    perf and leak gate (`npm run perf:soak`)
 ```
 
 Cabin axes: `+X` is the kerb (door) side, `-Z` is forward.

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { JeepPhysics } from '../engine/JeepPhysics';
 import { Spring2, clamp, damp, pick, randRange, smoothstep } from '../engine/Spring';
-import { Figure, createPose, randomOutfit, type Outfit, type Pose } from './Figure';
+import { Figure, createPose, disposeFigureAssets, randomOutfit, type Outfit, type Pose } from './Figure';
 import type { Strap } from './JeepInterior';
 import { CABIN, KERB_SEATS_Z, OWN_SEATS_Z, VIEWER } from './layout';
 
@@ -84,6 +84,15 @@ export class Passengers {
 
   get count(): number {
     return this.riders.length;
+  }
+
+  /** Riders share every GPU resource, so this frees them all. */
+  dispose(): void {
+    this.queue = [];
+    this.riders.length = 0;
+    this.group.clear();
+    this.group.removeFromParent();
+    disposeFigureAssets();
   }
 
   /** True while someone is in or heading through the doorway. */

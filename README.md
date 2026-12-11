@@ -23,6 +23,7 @@ npm run bake:route # rebuild public/data/route42e.json (needs network)
 | `L` / `Esc` | Open / close the Atmosphere Lab |
 | `1` `2` `3` | Golden Hour, Rainy Dusk, Night |
 | `M` / "Map" | Route mini-map |
+| `P` / "Perf" in the Lab | Performance counters (FPS, draw calls, GPU memory, streaming) |
 | Drop audio files on the window | Play your own music (loops as a playlist) |
 
 The Lab's **Astigmatism** dial streaks bright lights the way an astigmatic eye sees them;
@@ -30,6 +31,23 @@ The Lab's **Astigmatism** dial streaks bright lights the way an astigmatic eye s
 
 Sound starts on your first click or key press. "Music" mutes only the music, so the jeep
 ambience can sit under whatever you're playing elsewhere.
+
+## Performance
+
+Press `P` for live counters. The streets stream in three distance tiers (full detail and
+shadows under 65 m, plain blocks to 140 m, flat skyline to 215 m), split into wedges around
+the jeep so whatever is behind you is culled.
+
+```sh
+npm run perf:soak    # 60+ simulated minutes, leak check, frame rate at DPR 1 and 2
+```
+
+It needs Google Chrome (or `npx playwright-core install chromium`) and a GPU; it takes a
+few minutes and exits non-zero if memory drifts, errors appear or frames fall under 58 fps.
+
+On Retina screens, bloom, streaks and light scatter are computed from CSS pixels rather than
+device pixels and the scene uses 2× MSAA instead of 4×. Bloom reads a touch wider than a
+full-resolution bloom would, matching how it already looks at DPR 1.
 
 ## The route
 
@@ -61,11 +79,12 @@ src/
   engine/                Engine (fixed timestep), Spring, JeepPhysics (ride state machine)
   route/Route42E         the baked loop: poses, curvature, landmarks
   scene/                 JeepInterior, Figure + Passengers, CityStreamer + city/,
-                         StreetLife (traffic, pedestrians), Atmosphere, PostFX
-  shaders/               halation, streaks, analog finish, window film, sky, dust
+                         StreetLife (traffic, pedestrians), Atmosphere, PostFX, HalfResPass
+  shaders/               halation, scatter, streaks, analog finish, window film, sky, dust
   camera/SeatedCamera    seated point of view
   audio/                 SoundEngine (ambience, effects, user tracks), LofiSynth
-  ui/                    Hud (controls, Atmosphere Lab), MiniMap
+  ui/                    Hud (controls, Atmosphere Lab), MiniMap, PerfHud
+scripts/                 bake-42e (route data), perf-soak (perf and leak gate)
 ```
 
 Cabin axes: `+X` is the kerb (door) side, `-Z` is forward. The cabin stays still in world

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-/** Linear-HDR pass: astigmatism, crepuscular scatter, milky veil, film halation and lens flare. */
+/** Linear-HDR composite: astigmatism, shafts and halation (`scatter.ts`), milky veil and lens flare. */
 export const HalationShader = {
   name: 'HalationShader',
   uniforms: {
@@ -12,6 +12,8 @@ export const HalationShader = {
     uAspect: { value: 1.6 },
     /** Half-resolution starburst from `StreakPass`. */
     tStreaks: { value: null as THREE.Texture | null },
+    /** Light shafts and film halation from the scatter pass. */
+    tScatter: { value: null as THREE.Texture | null },
     uAstigmatism: { value: 0 },
   },
   vertexShader: /* glsl */ `
@@ -29,18 +31,11 @@ export const HalationShader = {
     uniform vec3 uTint;
     uniform float uAspect;
     uniform sampler2D tStreaks;
+    uniform sampler2D tScatter;
     uniform float uAstigmatism;
     varying vec2 vUv;
 
     float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
-
-    vec3 highlight(vec2 uv, float threshold) {
-      vec3 c = texture2D(tDiffuse, uv).rgb;
-      float l = luma(c);
-      return c * (max(l - threshold, 0.0) / max(l, 0.001));
-    }
-
-    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 
     float disc(vec2 p, vec2 center, float radius) {
       return smoothstep(radius, radius * 0.55, length(p - center));
@@ -69,28 +64,7 @@ export const HalationShader = {
       float sunDist = length(toSun * aspect);
       float strength = uScatter * uSunVisibility;
 
-      // Light shafts: march toward the sun, gathering bright pixels.
-      const int STEPS = 28;
-      vec2 delta = toSun / float(STEPS) * 0.82;
-      vec2 uv = vUv + delta * hash(vUv * 731.0);
-      vec3 shafts = vec3(0.0);
-      float weight = 1.0;
-      for (int i = 0; i < STEPS; i++) {
-        uv += delta;
-        shafts += min(highlight(uv, 0.85), vec3(5.0)) * weight;
-        weight *= 0.935;
-      }
-      shafts /= float(STEPS) * 0.45;
-      color += shafts * uTint * strength * 0.34 * smoothstep(1.7, 0.1, sunDist);
-
-      // Red-orange halation bleeding around highlights, as on film stock.
-      vec3 halo = vec3(0.0);
-      for (int i = 0; i < 10; i++) {
-        float a = float(i) * 0.628318 + hash(vUv * 311.0) * 0.6;
-        vec2 offset = vec2(cos(a), sin(a)) / aspect * (i % 2 == 0 ? 0.018 : 0.036);
-        halo += min(highlight(vUv + offset, 0.75), vec3(4.0));
-      }
-      color += halo / 10.0 * vec3(1.0, 0.45, 0.2) * uScatter * 0.28;
+      color += texture2D(tScatter, vUv).rgb;
 
       // Milky veil: lifts the shadows, strongest around the sun.
       float veil = exp(-sunDist * sunDist * 2.4);

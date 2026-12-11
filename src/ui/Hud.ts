@@ -2,6 +2,7 @@ import type { SoundEngine } from '../audio/SoundEngine';
 import type { Direction, Route42E, RoutePose } from '../route/Route42E';
 import { MOODS, type Atmosphere, type LabSettings, type MoodId } from '../scene/Atmosphere';
 import { MiniMap } from './MiniMap';
+import { PerfHud, type PerfSnapshot } from './PerfHud';
 
 export interface HudActions {
   setMood(mood: MoodId): void;
@@ -9,6 +10,7 @@ export interface HudActions {
   recenter(): void;
   setAnalog(enabled: boolean): void;
   jumpTo(s: number): void;
+  readPerf(): PerfSnapshot;
 }
 
 const IDLE_MS = 3500;
@@ -38,6 +40,7 @@ export class Hud {
   private labOpen = false;
   private leg = -1;
   private readonly map: MiniMap;
+  private readonly perf = new PerfHud();
   private readonly abort = new AbortController();
 
   constructor(
@@ -49,7 +52,7 @@ export class Hud {
   ) {
     root.innerHTML = template(route);
     this.map = new MiniMap(route);
-    root.append(this.map.element);
+    root.append(this.map.element, this.perf.element);
     this.bind();
     this.syncMood();
     this.syncSliders();
@@ -57,6 +60,11 @@ export class Hud {
     this.wake();
     sound.onTrack = (name) => this.toast(`♪ ${name}`);
     sound.onStateChange = () => this.syncAudio();
+  }
+
+  /** Called once per drawn frame; free unless the Perf HUD is showing. */
+  frame(): void {
+    this.perf.frame(this.actions.readPerf);
   }
 
   setRideStatus(requested: boolean, speedKmh: number, stopped: boolean): void {
@@ -161,6 +169,9 @@ export class Hud {
           case 'map':
             this.toggleMap();
             break;
+          case 'perf':
+            this.togglePerf();
+            break;
           case 'prev':
             this.step(-1);
             break;
@@ -236,6 +247,9 @@ export class Hud {
             break;
           case 'KeyM':
             this.toggleMap();
+            break;
+          case 'KeyP':
+            if (!event.repeat) this.togglePerf();
             break;
           case 'KeyR':
             this.actions.recenter();
@@ -325,6 +339,10 @@ export class Hud {
       button.setAttribute('aria-pressed', String(visible));
     }
     this.wake();
+  }
+
+  private togglePerf(): void {
+    this.q('[data-action="perf"]').setAttribute('aria-pressed', String(this.perf.toggle()));
   }
 
   private step(by: number): void {
@@ -449,7 +467,8 @@ function template(route: Route42E): string {
       ${slider('Master Volume', 'data-volume="master" min="0" max="1" step="0.01"')}
       ${slider('Ambience Volume', 'data-volume="ambience" min="0" max="1" step="0.01"')}
       <button type="button" class="reset" data-action="reset">Reset</button>
-      <p class="hint">Drag to look · double-click or R to re-centre · 1 2 3 moods · M map</p>
+      <button type="button" class="perf-toggle" data-action="perf" aria-pressed="false" title="Performance counters (P)">Perf <kbd>P</kbd></button>
+      <p class="hint">Drag to look · double-click or R to re-centre · 1 2 3 moods · M map · P perf</p>
       <p class="hint">${route.data.meta.attribution}</p>
     </aside>
 

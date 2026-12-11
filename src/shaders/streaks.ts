@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 /**
- * Astigmatic starburst, drawn at half resolution from the bloom pass's softened
+ * Astigmatic starburst, drawn at half CSS resolution from the bloom pass's softened
  * highlights. `halation.ts` adds the result over the full-resolution frame.
  */
 export const StreakShader = {

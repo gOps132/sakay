@@ -62,6 +62,12 @@ export function cloth(color: string, roughness = 0.82): THREE.MeshStandardMateri
   return material;
 }
 
+/** Frees the shared rider materials. */
+export function disposeCloth(): void {
+  for (const material of cache.values()) material.dispose();
+  cache.clear();
+}
+
 /** Small helper for procedurally painted textures. */
 export function canvasTexture(
   width: number,

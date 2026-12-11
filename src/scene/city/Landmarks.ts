@@ -80,10 +80,40 @@ export class Landmarks {
   rebuild(jeepX: number, jeepZ: number, originX: number, originZ: number, out: Occluder[]): void {
     for (const site of this.sites) {
       const distance = Math.hypot(site.x - jeepX, site.z - jeepZ);
-      site.group.visible = distance < site.range;
+      // Out-of-range sites leave the scene graph altogether.
+      this.attach(site, distance < site.range);
       site.group.position.set(site.x - originX, 0, site.z - originZ);
       if (distance < 140) out.push(...site.occluders);
     }
+  }
+
+  /** Attaches every site at once, so a warm-up frame can upload them all. */
+  stage(all: boolean): void {
+    for (const site of this.sites) this.attach(site, all);
+  }
+
+  /** Detaches every site and frees its geometry, materials and sign textures. */
+  dispose(): void {
+    const materials = new Set<THREE.Material>([this.stone, this.stoneShade, this.dark, this.concrete, this.pale]);
+    const geometries = new Set<THREE.BufferGeometry>([unitBox]);
+    for (const site of this.sites) {
+      site.group.traverse((object) => {
+        const mesh = object as Partial<THREE.Mesh>;
+        if (mesh.geometry) geometries.add(mesh.geometry);
+        if (mesh.material) materials.add(mesh.material as THREE.Material);
+      });
+      this.attach(site, false);
+    }
+    for (const geometry of geometries) geometry.dispose();
+    for (const sign of this.signs) sign.map?.dispose();
+    for (const material of materials) material.dispose();
+    this.sites.length = 0;
+  }
+
+  private attach(site: Site, wanted: boolean): void {
+    if (wanted === (site.group.parent !== null)) return;
+    if (wanted) this.parent.add(site.group);
+    else site.group.removeFromParent();
   }
 
   private site(x: number, z: number, rot: number, range = 320): { group: THREE.Group; site: Site } {
@@ -91,8 +121,6 @@ export class Landmarks {
     const inner = new THREE.Group();
     inner.rotation.y = rot;
     group.add(inner);
-    group.visible = false;
-    this.parent.add(group);
     const site: Site = { group, x, z, range, occluders: [] };
     this.sites.push(site);
     return { group: inner, site };

@@ -8,9 +8,24 @@ import { Atmosphere } from './scene/Atmosphere';
 import { CityStreamer } from './scene/CityStreamer';
 import { JeepInterior } from './scene/JeepInterior';
 import { Passengers } from './scene/Passengers';
+import { figureWarmup } from './scene/Figure';
+import { InstancePool } from './scene/city/InstancePool';
 import { PostFX } from './scene/PostFX';
-import { StreetLife } from './scene/StreetLife';
+import { StreetLife, type StreetView } from './scene/StreetLife';
 import { Hud } from './ui/Hud';
+import type { PerfSnapshot } from './ui/PerfHud';
+
+/** What is streamed in and what the last frame culled. */
+export interface StreamingStats {
+  buildings: { near: number; mid: number; far: number };
+  /** Non-empty instanced buckets, split by whether the camera can see them. */
+  buckets: { active: number; culled: number; shadowCasters: number };
+  vehicles: number;
+  walkers: number;
+  occluders: number;
+  /** Instances refused by a full pool; should stay 0. */
+  dropped: number;
+}
 
 /** Wires the simulation, scene, sound and HUD together. */
 export class App implements EngineClient {
@@ -28,6 +43,9 @@ export class App implements EngineClient {
   private readonly hud: Hud;
   private readonly inertia = new THREE.Vector2();
   private readonly abort = new AbortController();
+  private readonly streetView: StreetView;
+  private readonly frameCost = { calls: 0, triangles: 0 };
+  private readonly viewProjection = new THREE.Matrix4();
 
   constructor(container: HTMLElement, hudRoot: HTMLElement, readonly route: Route42E) {
     this.engine = new Engine(container);
@@ -40,9 +58,12 @@ export class App implements EngineClient {
     this.city = new CityStreamer(route);
     this.street = new StreetLife(route, this.city);
     this.street.populate(this.physics.s);
+    this.streetView = { frustum: new THREE.Frustum(), sunDir: this.atmosphere.sunDir };
     this.view = new SeatedCamera(this.engine.renderer.domElement);
     this.scene.add(this.interior.group, this.passengers.group, this.city.group);
     this.post = new PostFX(this.engine.renderer, this.scene, this.view.camera);
+    // Totals across every pass of a frame, not just the last one.
+    this.engine.renderer.info.autoReset = false;
 
     this.hud = new Hud(hudRoot, this.atmosphere, this.sound, {
       setMood: (mood) => this.atmosphere.setMood(mood),
@@ -55,6 +76,7 @@ export class App implements EngineClient {
         this.post.analogFinish = enabled;
       },
       jumpTo: (s) => this.physics.jumpTo(s),
+      readPerf: () => this.perf,
     }, route);
 
     this.physics.on('warp', () => {
@@ -83,7 +105,39 @@ export class App implements EngineClient {
     window.addEventListener('pointerdown', unlock, { signal: this.abort.signal });
     window.addEventListener('keydown', unlock, { signal: this.abort.signal });
 
+    this.prewarm();
     this.engine.start(this);
+  }
+
+  get stats(): StreamingStats {
+    const { frustum } = this.streetView;
+    let active = 0;
+    let culled = 0;
+    let shadowCasters = 0;
+    for (const pools of [this.city.instancePools, this.street.instancePools]) {
+      for (const { mesh } of pools) {
+        if (!mesh.visible) continue;
+        if (frustum.intersectsObject(mesh)) active++;
+        else culled++;
+        if (mesh.castShadow) shadowCasters++;
+      }
+    }
+    const { near, mid, far, occluders } = this.city.stats;
+    const { vehicles, walkers } = this.street.stats;
+    return {
+      buildings: { near, mid, far },
+      buckets: { active, culled, shadowCasters },
+      vehicles,
+      walkers,
+      occluders,
+      dropped: InstancePool.dropped,
+    };
+  }
+
+  /** Cost of the last frame plus what is streamed in. */
+  get perf(): PerfSnapshot {
+    const { geometries, textures } = this.engine.renderer.info.memory;
+    return { ...this.frameCost, geometries, textures, ...this.stats };
   }
 
   fixedUpdate(dt: number): void {
@@ -97,9 +151,15 @@ export class App implements EngineClient {
   update(dt: number, elapsed: number): void {
     const { physics, atmosphere } = this;
     const look = atmosphere.config;
-    this.city.update(elapsed, physics, look);
-    this.street.update(dt, physics, look);
     atmosphere.orientSun(physics.pose.heading);
+    this.city.update(elapsed, physics, look, atmosphere.sunDir);
+    // The camera moves first, so street life can be culled against this frame's view.
+    this.view.update(dt, physics);
+    const camera = this.view.camera;
+    camera.updateMatrixWorld();
+    this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this.streetView.frustum.setFromProjectionMatrix(this.viewProjection);
+    this.street.update(dt, physics, look, this.streetView);
     this.inertia.set(physics.inertiaX, physics.inertiaZ);
     atmosphere.update(dt, elapsed, this.city.sunOcclusion(atmosphere.sunDir), physics.speed, this.inertia);
     this.interior.update(physics, {
@@ -109,7 +169,6 @@ export class App implements EngineClient {
       windshieldGlow: windshield.copy(look.skyHorizon).multiplyScalar(0.32),
     });
     this.passengers.update(dt, physics);
-    this.view.update(dt, physics);
     this.post.update(elapsed, atmosphere);
     this.sound.update(dt, physics.speed, physics.accelLong, look.rain);
     this.hud.setRoutePosition(physics.s, physics.pose);
@@ -117,7 +176,12 @@ export class App implements EngineClient {
   }
 
   render(): void {
+    const { info } = this.engine.renderer;
+    info.reset();
     this.post.render();
+    this.frameCost.calls = info.render.calls;
+    this.frameCost.triangles = info.render.triangles;
+    this.hud.frame();
   }
 
   resize(width: number, height: number, pixelRatio: number): void {
@@ -127,13 +191,41 @@ export class App implements EngineClient {
   }
 
   dispose(): void {
+    this.engine.pause();
     this.abort.abort();
     this.hud.dispose();
     this.view.dispose();
     this.sound.dispose();
+    this.street.dispose();
+    this.city.dispose();
+    this.passengers.dispose();
+    this.interior.dispose();
     this.post.dispose();
     this.atmosphere.dispose();
-    this.engine.dispose(this.scene);
+    this.engine.dispose();
+  }
+
+  /**
+   * Draws one frame with everything that can ever appear (hidden meshes, distant
+   * landmarks, every rider outfit), so GPU memory is flat from then on.
+   */
+  private prewarm(): void {
+    const wardrobe = figureWarmup();
+    this.scene.add(wardrobe);
+    this.city.stageLandmarks(true);
+    const restore: [THREE.Object3D, boolean, boolean][] = [];
+    this.scene.traverse((object) => {
+      restore.push([object, object.visible, object.frustumCulled]);
+      object.visible = true;
+      object.frustumCulled = false;
+    });
+    this.post.prewarm();
+    for (const [object, visible, culled] of restore) {
+      object.visible = visible;
+      object.frustumCulled = culled;
+    }
+    this.city.stageLandmarks(false);
+    this.scene.remove(wardrobe);
   }
 }
 

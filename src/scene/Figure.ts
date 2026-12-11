@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { clamp, pick, randRange } from '../engine/Spring';
-import { canvasTexture, cloth } from './materials';
+import { canvasTexture, cloth, disposeCloth } from './materials';
 
 export type HairStyle = 'short' | 'bob' | 'bun' | 'ponytail' | 'long' | 'cap';
 
@@ -25,6 +25,8 @@ const PANTS = ['#2c3446', '#41506b', '#6b6258', '#2a2a2e', '#a89a80', '#53664f']
 const SHOES = ['#ece8e0', '#2b2724', '#7a5238', '#8d8f94'];
 const HAIR = ['#141010', '#1d1512', '#2c1d15', '#3a2a1e'];
 const BAG_COLORS = ['#2e2c2b', '#7b5b3c', '#c9bda3', '#46586b', '#8c4a3c'];
+const HAIR_STYLES = ['short', 'bob', 'bun', 'ponytail', 'long', 'cap'] as const;
+const TOTE_PATTERNS = ['stripes', 'dots', 'sun'] as const;
 
 export function randomOutfit(): Outfit {
   const bagRoll = Math.random();
@@ -397,8 +399,7 @@ const screenMaterial = new THREE.MeshStandardMaterial({
 
 const toteCache = new Map<string, THREE.MeshStandardMaterial>();
 
-function toteMaterial(color: string): THREE.MeshStandardMaterial {
-  const pattern = pick(['stripes', 'dots', 'sun'] as const);
+function toteMaterial(color: string, pattern: (typeof TOTE_PATTERNS)[number] = pick(TOTE_PATTERNS)): THREE.MeshStandardMaterial {
   const key = `${color}:${pattern}`;
   let material = toteCache.get(key);
   if (!material) {
@@ -426,4 +427,44 @@ function toteMaterial(color: string): THREE.MeshStandardMaterial {
     toteCache.set(key, material);
   }
   return material;
+}
+
+/**
+ * Builds one of every geometry, material and texture a rider can wear, so that
+ * boarding later allocates nothing. Returns meshes to render once and discard.
+ */
+export function figureWarmup(): THREE.Group {
+  const group = new THREE.Group();
+  for (const color of SKIN) cloth(color, 0.62);
+  for (const color of [...SHIRTS, ...PANTS, '#e6e2d8']) cloth(color);
+  for (const color of SHOES) cloth(color, 0.55);
+  for (const color of HAIR) cloth(color, 0.55);
+  for (const color of BAG_COLORS) cloth(color, 0.7);
+  for (const color of ['#f2efe8', '#17161a']) cloth(color, 0.25);
+
+  const bags = ['sling', 'tote', 'backpack'] as const;
+  HAIR_STYLES.forEach((hairStyle, i) => {
+    const outfit: Outfit = { ...randomOutfit(), hairStyle, bag: bags[i % bags.length]!, sunglasses: 'white', shorts: i % 2 === 0, longSleeves: i % 2 === 0 };
+    const figure = new Figure(outfit);
+    figure.setPhoneVisible(true);
+    group.add(figure.root);
+  });
+  const swatch = rounded(0.07, 0.24, 0.22, 0.025);
+  for (const color of BAG_COLORS) {
+    for (const pattern of TOTE_PATTERNS) group.add(new THREE.Mesh(swatch, toteMaterial(color, pattern)));
+  }
+  return group;
+}
+
+/** Frees everything riders share. */
+export function disposeFigureAssets(): void {
+  for (const geometry of geometryCache.values()) geometry.dispose();
+  geometryCache.clear();
+  for (const material of toteCache.values()) {
+    material.map?.dispose();
+    material.dispose();
+  }
+  toteCache.clear();
+  screenMaterial.dispose();
+  disposeCloth();
 }
