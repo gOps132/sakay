@@ -22,6 +22,9 @@ npm run preview    # serve the build
 | `1` `2` `3` | Golden Hour, Rainy Dusk, Night |
 | Drop audio files on the window | Play your own music (loops as a playlist) |
 
+The Lab's **Astigmatism** dial streaks bright lights the way an astigmatic eye sees them;
+`0` turns it off. Like grain, speed and sway, it stays put when you change mood.
+
 Sound starts on your first click or key press. "Music" mutes only the music, so the jeep
 ambience can sit under whatever you're playing elsewhere.
 

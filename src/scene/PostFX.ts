@@ -9,7 +9,7 @@ import { FinishShader } from '../shaders/finish';
 import { HalationShader } from '../shaders/halation';
 import type { Atmosphere } from './Atmosphere';
 
-/** Scene → bloom → halation/flare (linear HDR) → tone map → analog finish. */
+/** Scene → bloom → astigmatism/halation/flare (linear HDR) → tone map → analog finish. */
 export class PostFX {
   analogFinish = true;
 
@@ -34,6 +34,9 @@ export class PostFX {
     this.composer.addPass(this.halation);
     this.composer.addPass(this.output);
     this.composer.addPass(this.finish);
+    // The bloom pass has already isolated and softened the highlights at half
+    // resolution; streaking those keeps small lamps continuous instead of dotted.
+    this.halation.uniforms.tStreaks!.value = this.bloom.renderTargetsVertical[0]!.texture;
   }
 
   setSize(width: number, height: number, pixelRatio: number): void {
@@ -67,6 +70,7 @@ export class PostFX {
       (0.22 + 0.78 * atmosphere.sunVisibility) *
       Math.max(k.sunDisk, 0.08);
     uniforms.uScatter!.value = k.scatter;
+    uniforms.uAstigmatism!.value = k.astigmatism;
     (uniforms.uTint!.value as THREE.Color).copy(k.sunColor);
 
     const finish = this.finish.uniforms;

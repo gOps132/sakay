@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-/** Linear-HDR pass: crepuscular scatter, milky veil, film halation and lens flare. */
+/** Linear-HDR pass: astigmatism, crepuscular scatter, milky veil, film halation and lens flare. */
 export const HalationShader = {
   name: 'HalationShader',
   uniforms: {
@@ -10,6 +10,9 @@ export const HalationShader = {
     uScatter: { value: 1 },
     uTint: { value: new THREE.Color('#ffb36a') },
     uAspect: { value: 1.6 },
+    /** Blurred, thresholded highlights (borrowed from the bloom pass). */
+    tStreaks: { value: null as THREE.Texture | null },
+    uAstigmatism: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -25,6 +28,8 @@ export const HalationShader = {
     uniform float uScatter;
     uniform vec3 uTint;
     uniform float uAspect;
+    uniform sampler2D tStreaks;
+    uniform float uAstigmatism;
     varying vec2 vUv;
 
     float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
@@ -41,8 +46,55 @@ export const HalationShader = {
       return smoothstep(radius, radius * 0.55, length(p - center));
     }
 
+    /*
+     * One streak axis, marched both ways. Only light brighter than this pixel
+     * counts, so lamps spill into the dark while broad bright sky stays put.
+     */
+    vec3 streak(vec2 axis, float reach, vec3 own, float jitter, int taps) {
+      vec2 stepUv = vec2(axis.x / uAspect, axis.y) * reach;
+      vec3 sum = vec3(0.0);
+      float norm = 0.0;
+      for (int i = 0; i < taps; i++) {
+        float t = (float(i) + 0.2 + jitter * 0.8) / float(taps);
+        t *= sqrt(t);                       // denser near the source
+        float falloff = exp(-3.4 * t);
+        // Dispersion: red carries further, with a faint spectral fringe at the tips.
+        vec3 spectrum = exp(-t * vec3(-0.5, 0.0, 0.55))
+          * (1.0 + 0.55 * t * cos(t * 11.0 + vec3(0.0, 2.1, 4.2)));
+        vec3 light = max(texture2D(tStreaks, vUv + stepUv * t).rgb - own, 0.0)
+          + max(texture2D(tStreaks, vUv - stepUv * t).rgb - own, 0.0);
+        sum += min(light, vec3(8.0)) * falloff * spectrum;
+        norm += falloff;
+      }
+      return sum / norm;
+    }
+
+    vec3 astigmatism(vec3 color) {
+      float amount = uAstigmatism;
+      // Directional defocus: soft along the primary axis, sharp across it.
+      vec2 primary = vec2(-0.17, 0.985);
+      // Steps stay within a couple of pixels, or the smear splits into ghost copies.
+      vec2 blurStep = vec2(primary.x / uAspect, primary.y) * (0.0009 + 0.0006 * amount);
+      vec3 smear = (
+        texture2D(tDiffuse, vUv + blurStep).rgb + texture2D(tDiffuse, vUv - blurStep).rgb +
+        (texture2D(tDiffuse, vUv + blurStep * 2.0).rgb + texture2D(tDiffuse, vUv - blurStep * 2.0).rgb) * 0.6
+      ) / 3.2;
+      color = mix(color, smear, clamp(amount * 0.4, 0.0, 0.65));
+
+      vec3 own = texture2D(tStreaks, vUv).rgb;
+      float jitter = hash(vUv * 517.0);
+      float reach = 0.55 + 0.45 * amount;   // streaks lengthen as the dial rises
+      vec3 light = streak(primary, 0.24 * reach, own, jitter, 20)
+        + streak(vec2(0.766, 0.643), 0.1 * reach, own, jitter, 10) * 0.45
+        + streak(vec2(-0.866, 0.5), 0.085 * reach, own, jitter, 8) * 0.36;
+      // Lift faint sources (lit windows, LEDs) while keeping headlights from clipping.
+      light *= 1.7 / (1.0 + light * 0.8);
+      return color + light * amount;
+    }
+
     void main() {
       vec3 color = texture2D(tDiffuse, vUv).rgb;
+      if (uAstigmatism > 0.001) color = astigmatism(color);
       vec2 aspect = vec2(uAspect, 1.0);
       vec2 toSun = uSunScreen - vUv;
       float sunDist = length(toSun * aspect);

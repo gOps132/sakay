@@ -16,6 +16,8 @@ export interface LabSettings {
   sunAzimuth: number;
   scatter: number;
   bloom: number;
+  /** Streaking of bright lights: the viewer's eyes, not the weather. */
+  astigmatism: number;
   haze: number;
   grain: number;
   /** km/h */
@@ -92,7 +94,7 @@ export const MOODS: Record<MoodId, MoodPreset> = {
   },
 };
 
-export const DEFAULT_PREFERENCES = { grain: 0.45, cruiseSpeed: 28, suspensionSway: 1 };
+export const DEFAULT_PREFERENCES = { astigmatism: 0.3, grain: 0.45, cruiseSpeed: 28, suspensionSway: 1 };
 
 function clonePreset<T extends object>(preset: T): T {
   const copy = { ...preset } as Record<string, unknown>;

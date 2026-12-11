@@ -17,6 +17,7 @@ const SLIDERS: { key: keyof LabSettings; label: string; min: number; max: number
   { key: 'sunAzimuth', label: 'Sun Azimuth', min: -60, max: 60, step: 1, unit: '°' },
   { key: 'scatter', label: 'Light Scatter / Glare', min: 0, max: 2, step: 0.01 },
   { key: 'bloom', label: 'Bloom / Halation', min: 0, max: 2, step: 0.01 },
+  { key: 'astigmatism', label: 'Astigmatism', min: 0, max: 2, step: 0.05 },
   { key: 'haze', label: 'Haze Density', min: 0, max: 2.5, step: 0.01 },
   { key: 'grain', label: 'Film Grain', min: 0, max: 1, step: 0.01 },
   { key: 'cruiseSpeed', label: 'Cruise Speed', min: 8, max: 55, step: 1, unit: ' km/h' },
