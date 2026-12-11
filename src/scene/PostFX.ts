@@ -8,6 +8,7 @@ import { clamp, smoothstep } from '../engine/Spring';
 import { FinishShader } from '../shaders/finish';
 import { HalationShader } from '../shaders/halation';
 import type { Atmosphere } from './Atmosphere';
+import { StreakPass } from './StreakPass';
 
 /** Scene → bloom → astigmatism/halation/flare (linear HDR) → tone map → analog finish. */
 export class PostFX {
@@ -15,6 +16,7 @@ export class PostFX {
 
   private readonly composer: EffectComposer;
   private readonly bloom: UnrealBloomPass;
+  private readonly streaks: StreakPass;
   private readonly halation = new ShaderPass(HalationShader);
   private readonly output = new OutputPass();
   private readonly finish = new ShaderPass(FinishShader);
@@ -31,12 +33,14 @@ export class PostFX {
     this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.6, 0.75, 0.85);
     this.composer.addPass(new RenderPass(scene, camera));
     this.composer.addPass(this.bloom);
+    // The bloom pass has already isolated and softened the highlights at half
+    // resolution; streaking those keeps small lamps continuous instead of dotted.
+    this.streaks = new StreakPass(this.bloom.renderTargetsVertical[0]!.texture);
+    this.composer.addPass(this.streaks);
     this.composer.addPass(this.halation);
     this.composer.addPass(this.output);
     this.composer.addPass(this.finish);
-    // The bloom pass has already isolated and softened the highlights at half
-    // resolution; streaking those keeps small lamps continuous instead of dotted.
-    this.halation.uniforms.tStreaks!.value = this.bloom.renderTargetsVertical[0]!.texture;
+    this.halation.uniforms.tStreaks!.value = this.streaks.texture;
   }
 
   setSize(width: number, height: number, pixelRatio: number): void {
@@ -72,6 +76,7 @@ export class PostFX {
       Math.max(k.sunDisk, 0.08);
     uniforms.uScatter!.value = k.scatter;
     uniforms.uAstigmatism!.value = k.astigmatism;
+    this.streaks.amount = k.astigmatism;
     (uniforms.uTint!.value as THREE.Color).copy(k.sunColor);
 
     const finish = this.finish.uniforms;
@@ -87,6 +92,7 @@ export class PostFX {
 
   dispose(): void {
     this.bloom.dispose();
+    this.streaks.dispose();
     this.halation.dispose();
     this.output.dispose();
     this.finish.dispose();
