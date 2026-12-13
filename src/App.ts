@@ -8,7 +8,7 @@ import { Atmosphere } from './scene/Atmosphere';
 import { CityStreamer } from './scene/CityStreamer';
 import { JeepInterior } from './scene/JeepInterior';
 import { Passengers } from './scene/Passengers';
-import { figureWarmup } from './scene/Figure';
+import type { AssetLibrary } from './scene/AssetLibrary';
 import { InstancePool } from './scene/city/InstancePool';
 import { PostFX } from './scene/PostFX';
 import { StreetLife, type StreetView } from './scene/StreetLife';
@@ -46,15 +46,22 @@ export class App implements EngineClient {
   private readonly streetView: StreetView;
   private readonly frameCost = { calls: 0, triangles: 0 };
   private readonly viewProjection = new THREE.Matrix4();
+  /** Picks the crowd aboard; `?seed=123` replays one. */
+  readonly seed = seedFromUrl();
 
-  constructor(container: HTMLElement, hudRoot: HTMLElement, readonly route: Route42E) {
+  constructor(
+    container: HTMLElement,
+    hudRoot: HTMLElement,
+    readonly route: Route42E,
+    readonly assets: AssetLibrary,
+  ) {
     this.engine = new Engine(container);
     // Mood sun bearings are set relative to the way the jeep faces leaving IT Park.
     this.atmosphere = new Atmosphere(this.scene, this.engine.renderer, route.pose(0, createRoutePose()).heading);
     // Physics reads cruise speed and sway straight from the live config.
     this.physics = new JeepPhysics(this.atmosphere.config, route);
     this.interior = new JeepInterior(this.atmosphere.film, this.atmosphere.rainGlass);
-    this.passengers = new Passengers(this.interior.straps);
+    this.passengers = new Passengers(this.interior.straps, assets, this.seed);
     this.city = new CityStreamer(route);
     this.street = new StreetLife(route, this.city);
     this.street.populate(this.physics.s);
@@ -199,6 +206,7 @@ export class App implements EngineClient {
     this.street.dispose();
     this.city.dispose();
     this.passengers.dispose();
+    this.assets.releaseGPU();
     this.interior.dispose();
     this.post.dispose();
     this.atmosphere.dispose();
@@ -210,8 +218,9 @@ export class App implements EngineClient {
    * landmarks, every rider outfit), so GPU memory is flat from then on.
    */
   private prewarm(): void {
-    const wardrobe = figureWarmup();
+    const wardrobe = this.assets.warmup();
     this.scene.add(wardrobe);
+    this.passengers.stage(true);
     this.city.stageLandmarks(true);
     const restore: [THREE.Object3D, boolean, boolean][] = [];
     this.scene.traverse((object) => {
@@ -226,7 +235,13 @@ export class App implements EngineClient {
     }
     this.city.stageLandmarks(false);
     this.scene.remove(wardrobe);
+    this.passengers.stage(false);
   }
+}
+
+function seedFromUrl(): number {
+  const param = Number.parseInt(new URLSearchParams(location.search).get('seed') ?? '', 10);
+  return Number.isNaN(param) ? Math.floor(Math.random() * 1e9) : param;
 }
 
 const windshield = new THREE.Color();

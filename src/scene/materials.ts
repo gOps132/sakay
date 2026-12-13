@@ -49,25 +49,6 @@ export function createRimMaterial(
   return material;
 }
 
-const cache = new Map<string, THREE.MeshStandardMaterial>();
-
-/** Cached rim material per colour/roughness pair, shared across riders. */
-export function cloth(color: string, roughness = 0.82): THREE.MeshStandardMaterial {
-  const key = `${color}:${roughness}`;
-  let material = cache.get(key);
-  if (!material) {
-    material = createRimMaterial({ color, roughness });
-    cache.set(key, material);
-  }
-  return material;
-}
-
-/** Frees the shared rider materials. */
-export function disposeCloth(): void {
-  for (const material of cache.values()) material.dispose();
-  cache.clear();
-}
-
 /** Small helper for procedurally painted textures. */
 export function canvasTexture(
   width: number,

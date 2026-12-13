@@ -2,8 +2,9 @@
 
 A quiet ride on a Cebu modern jeepney (Class 2 PUV), seated across the aisle from the
 other commuters, riding the **42E Mango Jeep** loop from Cebu IT Park to Talisay City
-College and back (32.8 km, 1:1). Raw Three.js + TypeScript + Vite. Every shape, texture and
-sound is generated in code; the only data file is the baked route.
+College and back (32.8 km, 1:1). Raw Three.js + TypeScript + Vite. The cabin, city, textures
+and sound are generated in code. The commuters and what they carry are small faceted models
+built offline from source (`assets/`), and the only data file is the baked route.
 
 ```sh
 npm install
@@ -11,6 +12,7 @@ npm run dev        # http://localhost:5173
 npm run build      # type-check + production build into dist/
 npm run preview    # serve the build
 npm run bake:route # rebuild public/data/route42e.json (needs network)
+npm run build:assets # rebuild public/assets/*.glb (needs Blender 4.5; see assets/ASSET_CONTRACT.md)
 ```
 
 ## Controls
@@ -31,6 +33,9 @@ The Lab's **Astigmatism** dial streaks bright lights the way an astigmatic eye s
 
 Sound starts on your first click or key press. "Music" mutes only the music, so the jeep
 ambience can sit under whatever you're playing elsewhere.
+
+Add `?seed=123` to the URL to get the same crowd again (builds, clothes, footwear and what
+they carry).
 
 ## Performance
 
@@ -78,13 +83,14 @@ src/
   main.ts, App.ts        entry point and wiring
   engine/                Engine (fixed timestep), Spring, JeepPhysics (ride state machine)
   route/Route42E         the baked loop: poses, curvature, landmarks
-  scene/                 JeepInterior + interior/ (grab handles, cabin fixtures), Figure + Passengers, CityStreamer + city/,
+  scene/                 JeepInterior + interior/ (grab handles, cabin fixtures), AssetLibrary, Figure + Passengers, CityStreamer + city/,
                          StreetLife (traffic, pedestrians), Atmosphere, PostFX, HalfResPass
   shaders/               halation, scatter, streaks, analog finish, window film, sky, dust
   camera/SeatedCamera    seated point of view
   audio/                 SoundEngine (ambience, effects, user tracks), LofiSynth
   ui/                    Hud (controls, Atmosphere Lab), MiniMap, PerfHud
-scripts/                 bake-42e (route data), perf-soak (perf and leak gate)
+scripts/                 bake-42e (route data), build-assets (models), perf-soak (perf and leak gate)
+assets/                  model sources and the rig/prop contract; built into public/assets/
 ```
 
 Cabin axes: `+X` is the kerb (door) side, `-Z` is forward. The cabin stays still in world

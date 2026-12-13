@@ -3,11 +3,11 @@
 Agreed next steps for sakay. Each part has a tracking issue on
 [gOps132/sakay](https://github.com/gOps132/sakay/issues); the issue holds the detail and acceptance criteria.
 
-- [ ] **1. Filipino / Cebuano commuter NPCs and cloth simulation** — [#1](https://github.com/gOps132/sakay/issues/1)
-  - [ ] Real-time cloth simulation via [NeDO](https://zhoujingyu.com/nedo/). Evaluate the `nedo-web-sim` WebGPU WGSL neural cloth kernel for loose tees, shirts, skirts, jackets and bag straps, with a lightweight CPU/vertex fallback when WebGPU is unavailable.
-  - [ ] Randomized Cebuano footwear: *tsinelas* / flip-flops, slides/sandals, clogs, sneakers, office/school black shoes.
-  - [ ] Realistic body diversity: varied heights, shoulder widths, slim/average/stocky/heavier builds, posture/slouch, knee-spread.
-  - [ ] Local outfits and accessories: oversized tees, IT Park BPO lanyards/IDs, school uniforms, shorts, jeans, umbrellas, eco-bags, sling/chest bags, totes, sunglasses.
+- [x] **1. Filipino / Cebuano commuter NPCs and cloth simulation** — [#1](https://github.com/gOps132/sakay/issues/1)
+  - [x] Firewatch-style faceted commuters and props, built reproducibly offline with Blender + Forma to `.glb` (`npm run build:assets`), with GPU vertex-shader hem/sleeve sway and spring-driven lanyard and bag swing (this replaces the NeDO WebGPU neural cloth idea).
+  - [x] Randomized Cebuano footwear: *tsinelas* / flip-flops, slides/sandals, clogs, sneakers, office/school black shoes.
+  - [x] Realistic body diversity: varied heights, shoulder widths, slim/average/stocky/heavier builds, posture/slouch, knee-spread.
+  - [x] Local outfits and accessories: oversized tees, IT Park BPO lanyards/IDs, polo-and-trousers office/school looks, shorts, umbrellas, eco-bags/totes, sling bags, phones, sunglasses.
 
 - [x] **2. Accurate Mango Jeep (Class 2 PUV) interior geometry** — [#2](https://github.com/gOps132/sakay/issues/2)
   - [x] Authentic swaying grab handles: overhead tubular rail clamps, flexible strap webbing, rigid clear acrylic ad-insert housing with a rounded bottom grip bar, two-stage pendulum physics, neighbour damping.

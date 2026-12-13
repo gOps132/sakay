@@ -212,12 +212,13 @@ async function soak(browser, url) {
     const [{ App }, { Route42E }] = await Promise.all([import('/src/App.ts'), import('/src/route/Route42E.ts')]);
     const route = await Route42E.load('/data/route42e.json');
     let app = window.__sakay;
+    const { assets } = app;
     const out = [];
     for (let i = 0; i < 3; i++) {
       const { info } = app.engine.renderer;
       app.dispose();
       const left = { ...info.memory };
-      app = new App(document.querySelector('#app'), document.querySelector('#hud'), route);
+      app = new App(document.querySelector('#app'), document.querySelector('#hud'), route, assets);
       app.engine.pause();
       app.engine.advance(0.1);
       window.__sakay = app;
