@@ -6,6 +6,8 @@ export interface PerfSnapshot extends StreamingStats {
   triangles: number;
   geometries: number;
   textures: number;
+  /** Render cap in frames per second; 0 = uncapped. */
+  cap: number;
 }
 
 const WINDOW = 60;
@@ -65,7 +67,7 @@ export class PerfHud {
     const mean = total / this.filled;
     const p = read();
     const text = [
-      (1000 / mean).toFixed(0),
+      `${(1000 / mean).toFixed(1)} · ${p.cap ? `cap ${p.cap}` : 'uncapped'}`,
       mean.toFixed(1),
       String(p.calls),
       p.triangles.toLocaleString('en-US'),

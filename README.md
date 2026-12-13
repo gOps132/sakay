@@ -2,8 +2,9 @@
 
 A quiet ride on a Cebu modern jeepney (Class 2 PUV), seated across the aisle from the
 other commuters, riding the **42E Mango Jeep** loop from Cebu IT Park to Talisay City
-College and back (32.8 km, 1:1). Raw Three.js + TypeScript + Vite. Every shape, texture and
-sound is generated in code; the only data file is the baked route.
+College and back (32.8 km, 1:1). Raw Three.js + TypeScript + Vite. The cabin, city, textures
+and sound are generated in code. The commuters and what they carry are small faceted models
+built offline from source (`assets/`), and the only data file is the baked route.
 
 ```sh
 npm install
@@ -11,6 +12,7 @@ npm run dev        # http://localhost:5173
 npm run build      # type-check + production build into dist/
 npm run preview    # serve the build
 npm run bake:route # rebuild public/data/route42e.json (needs network)
+npm run build:assets # rebuild public/assets/*.glb (needs Blender 4.5; see assets/ASSET_CONTRACT.md)
 ```
 
 ## Controls
@@ -32,18 +34,30 @@ The Lab's **Astigmatism** dial streaks bright lights the way an astigmatic eye s
 Sound starts on your first click or key press. "Music" mutes only the music, so the jeep
 ambience can sit under whatever you're playing elsewhere.
 
+Riders come in five builds, including a student in school uniform. Add `?seed=123` to the URL to get the same crowd again (builds, clothes, footwear and what
+they carry).
+
+## Frame rate
+
+The ride draws at **24 fps** by default, for a film-like cadence. Only drawing is capped: the
+simulation runs on its own fixed 120 Hz step, so the jeep, its springs, the riders and the
+stops keep the same pace at any rate. Pick 24, 30 or 60 fps under "Frame rate" in the
+Atmosphere Lab, or add `?fps=24`, `?fps=30`, `?fps=60` or `?fps=uncapped` to the URL.
+
 ## Performance
 
-Press `P` for live counters. The streets stream in three distance tiers (full detail and
+Press `P` for live counters, including the frame rate and the cap in force. The streets stream in three distance tiers (full detail and
 shadows under 65 m, plain blocks to 140 m, flat skyline to 215 m), split into wedges around
 the jeep so whatever is behind you is culled.
 
 ```sh
-npm run perf:soak    # 60+ simulated minutes, leak check, frame rate at DPR 1 and 2
+npm run perf:soak    # 60+ simulated minutes, leak check, frame rate at DPR 1 and 2, 24 fps default
 ```
 
 It needs Google Chrome (or `npx playwright-core install chromium`) and a GPU; it takes a
-few minutes and exits non-zero if memory drifts, errors appear or frames fall under 58 fps.
+few minutes. The headroom tests run at `?fps=60` and fail under 58 fps; a separate check
+holds the default near 24 fps with the simulation in step with wall time. It also exits
+non-zero if memory drifts or errors appear.
 
 On Retina screens, bloom, streaks and light scatter are computed from CSS pixels rather than
 device pixels and the scene uses 2× MSAA instead of 4×. Bloom reads a touch wider than a
@@ -78,13 +92,14 @@ src/
   main.ts, App.ts        entry point and wiring
   engine/                Engine (fixed timestep), Spring, JeepPhysics (ride state machine)
   route/Route42E         the baked loop: poses, curvature, landmarks
-  scene/                 JeepInterior + interior/ (grab handles, cabin fixtures), Figure + Passengers, CityStreamer + city/,
+  scene/                 JeepInterior + interior/ (grab handles, cabin fixtures), AssetLibrary, Figure + Passengers, CityStreamer + city/,
                          StreetLife (traffic, pedestrians), Atmosphere, PostFX, HalfResPass
   shaders/               halation, scatter, streaks, analog finish, window film, sky, dust
   camera/SeatedCamera    seated point of view
   audio/                 SoundEngine (ambience, effects, user tracks), LofiSynth
   ui/                    Hud (controls, Atmosphere Lab), MiniMap, PerfHud
-scripts/                 bake-42e (route data), perf-soak (perf and leak gate)
+scripts/                 bake-42e (route data), build-assets (models), perf-soak (perf and leak gate)
+assets/                  model sources and the rig/prop contract; built into public/assets/
 ```
 
 Cabin axes: `+X` is the kerb (door) side, `-Z` is forward. The cabin stays still in world

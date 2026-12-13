@@ -2,8 +2,9 @@
  * Perf and leak gate. Starts its own Vite server and headless Chrome (Metal), then:
  *   1. soaks the ride for 60+ simulated minutes and at least one 42E loop,
  *   2. tears the app down and rebuilds it, looking for leaked GPU resources,
- *   3. times real rendered frames at DPR 1 and 2 across the moods,
- *   4. checks the Perf HUD.
+ *   3. times real rendered frames at DPR 1 and 2 across the moods, capped at 60 fps,
+ *   4. checks the default 24 fps cadence, and that the simulation keeps wall time at every cap,
+ *   5. checks the Perf HUD.
  * Exits non-zero if any gate fails.
  *
  *   npm run perf:soak                      full run
@@ -27,6 +28,9 @@ const REPORT = argument('report');
 const TICK = 0.1;
 const MEASURE_MS = 5000;
 const MIN_FPS = 58;
+/** Accepted render rate with no `?fps=`, and how far simulated time may stray from wall time. */
+const DEFAULT_FPS_RANGE = [21, 26];
+const MAX_DRIFT = 0.02;
 
 const report = [];
 const failures = [];
@@ -212,12 +216,13 @@ async function soak(browser, url) {
     const [{ App }, { Route42E }] = await Promise.all([import('/src/App.ts'), import('/src/route/Route42E.ts')]);
     const route = await Route42E.load('/data/route42e.json');
     let app = window.__sakay;
+    const { assets } = app;
     const out = [];
     for (let i = 0; i < 3; i++) {
       const { info } = app.engine.renderer;
       app.dispose();
       const left = { ...info.memory };
-      app = new App(document.querySelector('#app'), document.querySelector('#hud'), route);
+      app = new App(document.querySelector('#app'), document.querySelector('#hud'), route, assets);
       app.engine.pause();
       app.engine.advance(0.1);
       window.__sakay = app;
@@ -236,7 +241,7 @@ async function soak(browser, url) {
   await page.close();
 }
 
-/** Real animation frames, as the player would see them. */
+/** Real drawn frames, as the player would see them. */
 async function frameRates(browser, url) {
   say('## Rendered frame rate (headless Chrome, 60 Hz vsync)');
   say();
@@ -259,14 +264,19 @@ async function frameRates(browser, url) {
         const r = await page.evaluate(
           (duration) =>
             new Promise((resolve) => {
+              const app = window.__sakay;
               const times = [];
               let start = 0;
               let last = 0;
-              const frame = (now) => {
+              // Count frames the app draws, not animation-frame callbacks.
+              app.render = () => {
+                Object.getPrototypeOf(app).render.call(app);
+                const now = performance.now();
                 if (!start) start = now;
                 else times.push(now - last);
                 last = now;
-                if (now - start < duration) return void requestAnimationFrame(frame);
+                if (now - start < duration) return;
+                delete app.render;
                 const mean = (now - start) / times.length;
                 times.sort((a, b) => a - b);
                 resolve({
@@ -274,10 +284,9 @@ async function frameRates(browser, url) {
                   mean,
                   p95: times[Math.floor(times.length * 0.95)],
                   late: (times.filter((t) => t > 20).length / times.length) * 100,
-                  ...window.__sakay.perf,
+                  ...app.perf,
                 });
               };
-              requestAnimationFrame(frame);
             }),
           MEASURE_MS,
         );
@@ -305,6 +314,77 @@ async function frameRates(browser, url) {
   }
 }
 
+/** Drawn frames and fixed steps per wall second, under whatever cap the URL asks for. */
+async function cadence(browser, url) {
+  say('## Render cadence and simulation rate');
+  say();
+  const rows = [];
+  const results = {};
+  for (const query of ['', '?fps=30', '?fps=60']) {
+    const page = await board(browser, `${url}${query}`, 1280, 760, 1);
+    await page.waitForTimeout(1500);
+    const r = await page.evaluate(
+      (duration) =>
+        new Promise((resolve) => {
+          const app = window.__sakay;
+          const proto = Object.getPrototypeOf(app);
+          let start = 0;
+          let frames = 0;
+          let steps = 0;
+          app.fixedUpdate = (dt) => {
+            steps++;
+            proto.fixedUpdate.call(app, dt);
+          };
+          app.render = () => {
+            proto.render.call(app);
+            const now = performance.now();
+            // Steps run before their frame is drawn, so count from the first frame on.
+            if (!start) {
+              start = now;
+              steps = 0;
+              return;
+            }
+            frames++;
+            const wall = (now - start) / 1000;
+            if (wall * 1000 < duration) return;
+            delete app.render;
+            delete app.fixedUpdate;
+            // FIXED_DT is 1/120 s.
+            resolve({ cap: app.targetFps, fps: frames / wall, steps: steps / wall, drift: steps / 120 / wall - 1 });
+          };
+        }),
+      MEASURE_MS,
+    );
+    results[query] = r;
+    rows.push([query || '(default)', r.cap, r.fps.toFixed(1), r.steps.toFixed(1), `${(r.drift * 100).toFixed(2)}%`]);
+    console.log(`  cadence ${query || 'default'}: ${r.fps.toFixed(1)} fps, ${r.steps.toFixed(1)} steps/s`);
+    await page.close();
+  }
+
+  const page = await board(browser, `${url}?fps=bogus`, 960, 600, 1);
+  const fallback = await page.evaluate(() => window.__sakay.targetFps);
+  await page.keyboard.press('l');
+  await page.locator('button[data-fps="30"]').click();
+  const picked = await page.evaluate(() => window.__sakay.targetFps);
+  const synced = await page.evaluate(() => {
+    window.__sakay.setTargetFps(60);
+    return document.querySelector('button[data-fps="60"]').getAttribute('aria-pressed');
+  });
+  await page.goto(`${url}?fps=uncapped`);
+  await page.waitForFunction(() => window.__sakay);
+  const uncapped = await page.evaluate(() => window.__sakay.targetFps);
+  await page.close();
+
+  const [low, high] = DEFAULT_FPS_RANGE;
+  const standard = results[''];
+  table(['URL', 'cap', 'drawn fps', 'sim steps/s', 'sim vs wall'], rows);
+  say(`- ${gate(standard.cap === 24 && standard.fps >= low && standard.fps <= high, 'default cadence off 24 fps')} default draws ${standard.fps.toFixed(1)} fps (gate ${low}–${high})`);
+  const steady = Object.values(results).every((r) => Math.abs(r.drift) <= MAX_DRIFT);
+  say(`- ${gate(steady, 'simulation drifted from wall time')} simulation keeps wall time within ${MAX_DRIFT * 100}% at 24, 30 and 60 fps`);
+  say(`- ${gate(fallback === 24 && picked === 30 && synced === 'true' && uncapped === 0, 'fps controls broken')} ?fps= fallback and uncapped, Lab picker and setTargetFps`);
+  say();
+}
+
 async function perfHud(browser, url) {
   const page = await board(browser, url, 1280, 760, 1);
   const hud = page.locator('.perf');
@@ -313,6 +393,7 @@ async function perfHud(browser, url) {
   await page.waitForTimeout(800);
   const values = await page.locator('.perf dd').allTextContents();
   const filled = values.length === 9 && values.every((v) => v !== '–' && !v.includes('undefined'));
+  const capShown = values[0]?.endsWith('· cap 24');
   // Past the idle timeout the rest of the HUD fades; the counters must not.
   await page.waitForTimeout(4800);
   const survivesIdle = await page.evaluate(
@@ -330,6 +411,7 @@ async function perfHud(browser, url) {
   say();
   say(`- ${gate(offAtStart && offAgain, 'Perf HUD not off by default / on second P')} off by default and toggles with P`);
   say(`- ${gate(filled, 'Perf HUD counters missing')} all counters render`);
+  say(`- ${gate(capShown, 'Perf HUD hides the frame cap')} FPS row shows the cap: ${values[0]}`);
   say(`- ${gate(survivesIdle, 'Perf HUD fades when idle')} stays visible while the main HUD sleeps`);
   say(`- ${gate(fromLab, 'Lab Perf button broken')} Perf button in the Atmosphere Lab`);
   say();
@@ -347,8 +429,10 @@ try {
   say('# sakay perf soak');
   say();
   say(`Chrome ${browser.version()}, ${new Date().toISOString()}`);
-  await soak(browser, url);
-  await frameRates(browser, url);
+  // Headroom and leaks are judged at 60 fps; the 24 fps default has its own check.
+  await soak(browser, `${url}?fps=60`);
+  await frameRates(browser, `${url}?fps=60`);
+  await cadence(browser, url);
   await perfHud(browser, url);
   say(`- ${gate(errors.length === 0, 'console or page errors')} console and page errors: ${errors.length}`);
   for (const error of errors.slice(0, 10)) say(`  - ${error}`);

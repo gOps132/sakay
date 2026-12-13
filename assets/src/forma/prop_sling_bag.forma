@@ -1,0 +1,119 @@
+# Sakay Firewatch Prop Kit (gemini-4-neon)
+# Prop 2: Structured Crossbody Commuter Sling Bag with Front Pocket & Side-Release Buckle
+
+mm = 0.001
+
+# Dimensions: ~224mm wide x 136mm tall x 82mm deep (standing upright facing -Y)
+def bag_rect(hw, hh, ch) = [(-hw + ch, -hh), (hw - ch, -hh), (hw, -hh + ch), (hw, hh - ch), (hw - ch, hh), (-hw + ch, hh), (-hw, hh - ch), (-hw, -hh + ch)]
+
+# 1. Main structured soft-chamfered sling body (warm teal canvas)
+body_main = loft([
+  (-68 * mm, bag_rect(86 * mm,  24 * mm, 15 * mm)),
+  (-58 * mm, bag_rect(100 * mm, 35 * mm, 18 * mm)),
+  (-34 * mm, bag_rect(110 * mm, 40 * mm, 20 * mm)),
+  (  0 * mm, bag_rect(113 * mm, 42 * mm, 20 * mm)),
+  ( 36 * mm, bag_rect(110 * mm, 40 * mm, 20 * mm)),
+  ( 58 * mm, bag_rect(100 * mm, 34 * mm, 18 * mm)),
+  ( 68 * mm, bag_rect(88 * mm,  24 * mm, 15 * mm))
+])
+  | smooth(angle=42)
+  | mat("BagCanvas", color=(0.078, 0.322, 0.322), metallic=0.0, roughness=0.88)
+  | group("sling_bag/body")
+
+# 2. Top main zipper welt + brushed brass zipper pull
+main_zip_track = box(164 * mm, 11 * mm, 5.5 * mm)
+  | bevel("all", 1.8 * mm, segs=2)
+  | move(0, -2 * mm, 67.5 * mm)
+  | mat("ZipperTrim", color=(0.14, 0.16, 0.18), metallic=0.0, roughness=0.78)
+  | group("sling_bag/hardware")
+
+main_zip_pull = box(10 * mm, 4.5 * mm, 20 * mm)
+  | bevel("all", 1.0 * mm, segs=1)
+  | rot(20, 0, 12)
+  | move(66 * mm, -8 * mm, 71 * mm)
+  | mat("BrassHardware", color=(0.81, 0.62, 0.32), metallic=0.82, roughness=0.34)
+  | group("sling_bag/hardware")
+
+# 3. Structured front organizer pocket (darker lagoon contrast panel)
+front_pocket = box(168 * mm, 24 * mm, 82 * mm)
+  | bevel("vertical", 10 * mm, segs=3)
+  | bevel("top_rim", 3.5 * mm, segs=2)
+  | bevel("bottom_rim", 3.5 * mm, segs=2)
+  | move(0, -40 * mm, -12 * mm)
+  | mat("BagPocket", color=(0.147, 0.494, 0.427), metallic=0.0, roughness=0.88)
+  | group("sling_bag/body")
+
+front_zip_track = box(150 * mm, 6.0 * mm, 7.5 * mm)
+  | bevel("all", 1.5 * mm, segs=1)
+  | move(0, -51.5 * mm, 18 * mm)
+  | mat("ZipperTrim", color=(0.14, 0.16, 0.18), metallic=0.0, roughness=0.78)
+  | group("sling_bag/hardware")
+
+front_zip_pull = box(9.0 * mm, 4.0 * mm, 18 * mm)
+  | bevel("all", 0.9 * mm, segs=1)
+  | rot(18, 0, -10)
+  | move(54 * mm, -55.5 * mm, 12 * mm)
+  | mat("BrassHardware", color=(0.81, 0.62, 0.32), metallic=0.82, roughness=0.34)
+  | group("sling_bag/hardware")
+
+# Woven Firewatch-terracotta brand patch on lower-left front pocket
+brand_patch = box(28 * mm, 2.6 * mm, 14 * mm)
+  | bevel("all", 0.8 * mm, segs=1)
+  | move(-54 * mm, -52.5 * mm, -32 * mm)
+  | mat("PatchAccent", color=(0.827, 0.238, 0.124), metallic=0.0, roughness=0.84)
+  | group("sling_bag/body")
+
+# 4. Angled side strap-anchor wings
+wing_l = box(26 * mm, 18 * mm, 44 * mm)
+  | bevel("all", 4.0 * mm, segs=2)
+  | rot(0, -18, 0)
+  | move(-116 * mm, 6 * mm, 14 * mm)
+  | mat("BagPocket", color=(0.147, 0.494, 0.427), metallic=0.0, roughness=0.88)
+  | group("sling_bag/wings")
+
+wing_r = box(26 * mm, 18 * mm, 44 * mm)
+  | bevel("all", 4.0 * mm, segs=2)
+  | rot(0, 18, 0)
+  | move(116 * mm, 6 * mm, 14 * mm)
+  | mat("BagPocket", color=(0.147, 0.494, 0.427), metallic=0.0, roughness=0.88)
+  | group("sling_bag/wings")
+
+# The loose webbing follows the back of the rim and dips behind the zipper.
+strap_prof = [(-11 * mm, -2.8 * mm), (11 * mm, -2.8 * mm), (11 * mm, 2.8 * mm), (-11 * mm, 2.8 * mm)]
+strap_drape = sweep(strap_prof, bezier([
+  (-118 * mm, 8 * mm, 20 * mm),
+  (-134 * mm, 16 * mm, 80 * mm),
+  (-70 * mm, 31 * mm, 73 * mm),
+  (  0 * mm, 48 * mm, 23 * mm),
+  ( 72 * mm, 40 * mm, 66 * mm),
+  (134 * mm, 25 * mm, 78 * mm),
+  (118 * mm, 8 * mm, 20 * mm)
+], segs=36))
+  | mat("WebbingStrap", color=(0.049, 0.09, 0.14), metallic=0.0, roughness=0.85)
+  | group("sling_bag/strap")
+
+# Buckle and adjuster sit on the two side folds.
+buckle_body = box(38 * mm, 14 * mm, 44 * mm)
+  | bevel("all", 2.4 * mm, segs=2)
+  | rot(-12, 21, 16)
+  | move(-116 * mm, 18 * mm, 46 * mm)
+  | mat("ZipperTrim", color=(0.14, 0.16, 0.18), metallic=0.15, roughness=0.48)
+  | group("sling_bag/hardware")
+
+buckle_clasp = box(43 * mm, 9.5 * mm, 14 * mm)
+  | bevel("all", 1.8 * mm, segs=2)
+  | rot(-12, 21, 16)
+  | move(-116 * mm, 18 * mm, 46 * mm)
+  | mat("BrassHardware", color=(0.81, 0.62, 0.32), metallic=0.82, roughness=0.34)
+  | group("sling_bag/hardware")
+
+tri_glide = box(38 * mm, 11 * mm, 24 * mm)
+  | bevel("all", 1.8 * mm, segs=2)
+  | rot(-12, -21, -16)
+  | move(116 * mm, 18 * mm, 46 * mm)
+  | mat("BrassHardware", color=(0.81, 0.62, 0.32), metallic=0.82, roughness=0.34)
+  | group("sling_bag/hardware")
+
+stitch0 = box(0.003,0.001,0.005) | rot(0,-24,0) | move(-0.059,-0.054,-0.032) | mat("cream",color=(1.0, 0.93185, 0.76123),roughness=0.85,metallic=0)
+stitch1 = box(0.003,0.001,0.007) | rot(0,-24,0) | move(-0.054,-0.054,-0.032) | mat("cream",color=(1.0, 0.93185, 0.76123),roughness=0.85,metallic=0)
+stitch2 = box(0.003,0.001,0.009) | rot(0,-24,0) | move(-0.049,-0.054,-0.032) | mat("cream",color=(1.0, 0.93185, 0.76123),roughness=0.85,metallic=0)
