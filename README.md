@@ -37,18 +37,27 @@ ambience can sit under whatever you're playing elsewhere.
 Riders come in five builds, including a student in school uniform. Add `?seed=123` to the URL to get the same crowd again (builds, clothes, footwear and what
 they carry).
 
+## Frame rate
+
+The ride draws at **24 fps** by default, for a film-like cadence. Only drawing is capped: the
+simulation runs on its own fixed 120 Hz step, so the jeep, its springs, the riders and the
+stops keep the same pace at any rate. Pick 24, 30 or 60 fps under "Frame rate" in the
+Atmosphere Lab, or add `?fps=24`, `?fps=30`, `?fps=60` or `?fps=uncapped` to the URL.
+
 ## Performance
 
-Press `P` for live counters. The streets stream in three distance tiers (full detail and
+Press `P` for live counters, including the frame rate and the cap in force. The streets stream in three distance tiers (full detail and
 shadows under 65 m, plain blocks to 140 m, flat skyline to 215 m), split into wedges around
 the jeep so whatever is behind you is culled.
 
 ```sh
-npm run perf:soak    # 60+ simulated minutes, leak check, frame rate at DPR 1 and 2
+npm run perf:soak    # 60+ simulated minutes, leak check, frame rate at DPR 1 and 2, 24 fps default
 ```
 
 It needs Google Chrome (or `npx playwright-core install chromium`) and a GPU; it takes a
-few minutes and exits non-zero if memory drifts, errors appear or frames fall under 58 fps.
+few minutes. The headroom tests run at `?fps=60` and fail under 58 fps; a separate check
+holds the default near 24 fps with the simulation in step with wall time. It also exits
+non-zero if memory drifts or errors appear.
 
 On Retina screens, bloom, streaks and light scatter are computed from CSS pixels rather than
 device pixels and the scene uses 2× MSAA instead of 4×. Bloom reads a touch wider than a

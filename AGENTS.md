@@ -77,7 +77,8 @@ Cabin axes: `+X` is the kerb (door) side, `-Z` is forward.
 - **GPU disposal**: when geometry, materials, textures or render targets leave the scene,
   dispose them explicitly. `renderer.info.memory` must stay flat over a 60+ minute soak.
   A change that leaks GPU resources is a bug, even if the frame looks right.
-- **Frame budget**: target 60 fps. Keep per-frame allocations out of the hot path, and reuse
+- **Frame budget**: target 60 fps of headroom, although drawing is capped at 24 fps by default
+  (`Engine.targetFps`, `?fps=`). Keep per-frame allocations out of the hot path, and reuse
   vectors, matrices and typed arrays. Measure before and after any perf change.
 - **Fixed timestep**: simulation runs on the `Engine` fixed step. Do not drive physics from
   raw frame delta.

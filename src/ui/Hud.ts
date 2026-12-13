@@ -11,9 +11,14 @@ export interface HudActions {
   setAnalog(enabled: boolean): void;
   jumpTo(s: number): void;
   readPerf(): PerfSnapshot;
+  targetFps(): number;
+  setTargetFps(fps: number): void;
 }
 
 const IDLE_MS = 3500;
+
+/** Render caps offered in the Lab. */
+const FPS_CHOICES = [24, 30, 60];
 
 const HEADED: Record<Direction, string> = { talisay: 'to Talisay', itpark: 'to IT Park' };
 
@@ -55,6 +60,7 @@ export class Hud {
     root.append(this.map.element, this.perf.element);
     this.bind();
     this.syncMood();
+    this.syncFps();
     this.syncSliders();
     this.syncAudio();
     this.wake();
@@ -65,6 +71,14 @@ export class Hud {
   /** Called once per drawn frame; free unless the Perf HUD is showing. */
   frame(): void {
     this.perf.frame(this.actions.readPerf);
+  }
+
+  /** Marks the render cap in force; none of the buttons when uncapped. */
+  syncFps(): void {
+    const cap = this.actions.targetFps();
+    for (const button of this.root.querySelectorAll<HTMLButtonElement>('button[data-fps]')) {
+      button.setAttribute('aria-pressed', String(Number(button.dataset.fps) === cap));
+    }
   }
 
   setRideStatus(requested: boolean, speedKmh: number, stopped: boolean): void {
@@ -142,6 +156,7 @@ export class Hud {
         if (!button) return;
         const mood = button.dataset.mood as MoodId | undefined;
         if (mood && mood in MOODS) this.chooseMood(mood);
+        if (button.dataset.fps) this.actions.setTargetFps(Number(button.dataset.fps));
         switch (button.dataset.action) {
           case 'lugar':
             this.actions.lugar();
@@ -460,6 +475,10 @@ function template(route: Route42E): string {
         <button type="button" data-action="prev">‹ Previous</button>
         <button type="button" data-action="map" aria-pressed="false">Map</button>
         <button type="button" data-action="next">Next ›</button>
+      </div>
+      <h3>Frame rate</h3>
+      <div class="route-row" role="group" aria-label="Frame rate cap">
+        ${FPS_CHOICES.map((fps) => `<button type="button" data-fps="${fps}" aria-pressed="false">${fps} fps</button>`).join('')}
       </div>
       <h3>Atmosphere</h3>
       ${sliders}

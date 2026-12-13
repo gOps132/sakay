@@ -12,6 +12,10 @@ export interface EngineClient {
 export const FIXED_DT = 1 / 120;
 const MAX_FRAME_DT = 0.1;
 const MAX_PIXEL_RATIO = 2;
+/** Frames drawn per second unless asked otherwise: the cinema cadence. */
+export const DEFAULT_FPS = 24;
+/** How early an animation frame may arrive and still count as due (vsync jitter). */
+const PACING_SLACK_MS = 2;
 
 /** Owns the renderer, the fixed-timestep accumulator, resizing and teardown. */
 export class Engine {
@@ -21,6 +25,9 @@ export class Engine {
   private lastTime = 0;
   private accumulator = 0;
   private elapsed = 0;
+  private cap = DEFAULT_FPS;
+  /** When the next capped frame is due, on the animation-frame clock (ms). */
+  private due = 0;
   private readonly abort = new AbortController();
 
   constructor(private readonly container: HTMLElement) {
@@ -47,6 +54,17 @@ export class Engine {
     return Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
   }
 
+  /** Render cap in frames per second; 0 draws on every animation frame. */
+  get targetFps(): number {
+    return this.cap;
+  }
+
+  /** Anything that is not a frame rate or 0 falls back to `DEFAULT_FPS`. */
+  set targetFps(fps: number) {
+    this.cap = Number.isFinite(fps) && fps >= 0 ? fps : DEFAULT_FPS;
+    this.due = 0;
+  }
+
   start(client: EngineClient): void {
     this.client = client;
     window.addEventListener('resize', this.onResize, { signal: this.abort.signal });
@@ -63,6 +81,7 @@ export class Engine {
   resume(): void {
     if (this.frameHandle) return;
     this.lastTime = performance.now();
+    this.due = 0;
     this.frameHandle = requestAnimationFrame(this.tick);
   }
 
@@ -96,10 +115,21 @@ export class Engine {
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height);
     this.client?.resize(width, height, pixelRatio);
+    // Resizing clears the canvas, so draw on this frame instead of waiting out the cap.
+    this.due = 0;
   };
 
   private readonly tick = (now: number): void => {
     this.frameHandle = requestAnimationFrame(this.tick);
+    if (this.cap > 0) {
+      // Skipped frames do no work at all; the next drawn one steps through the whole gap.
+      if (now < this.due - PACING_SLACK_MS) return;
+      const interval = 1000 / this.cap;
+      // Advance the schedule rather than restarting it from `now`, so the rate does not drift.
+      this.due += interval;
+      // Fallen behind (first frame, stall, hidden tab): start over instead of bursting.
+      if (this.due <= now) this.due = now + interval;
+    }
     const dt = Math.min(MAX_FRAME_DT, Math.max(0, (now - this.lastTime) / 1000));
     this.lastTime = now;
     this.advance(dt);

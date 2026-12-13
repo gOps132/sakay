@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { SoundEngine } from './audio/SoundEngine';
 import { SeatedCamera } from './camera/SeatedCamera';
-import { Engine, type EngineClient } from './engine/Engine';
+import { DEFAULT_FPS, Engine, type EngineClient } from './engine/Engine';
 import { JeepPhysics } from './engine/JeepPhysics';
 import { createRoutePose, type Route42E } from './route/Route42E';
 import { Atmosphere } from './scene/Atmosphere';
@@ -56,6 +56,7 @@ export class App implements EngineClient {
     readonly assets: AssetLibrary,
   ) {
     this.engine = new Engine(container);
+    this.engine.targetFps = fpsFromUrl();
     // Mood sun bearings are set relative to the way the jeep faces leaving IT Park.
     this.atmosphere = new Atmosphere(this.scene, this.engine.renderer, route.pose(0, createRoutePose()).heading);
     // Physics reads cruise speed and sway straight from the live config.
@@ -84,6 +85,8 @@ export class App implements EngineClient {
       },
       jumpTo: (s) => this.physics.jumpTo(s),
       readPerf: () => this.perf,
+      targetFps: () => this.targetFps,
+      setTargetFps: (fps) => this.setTargetFps(fps),
     }, route);
 
     this.physics.on('warp', () => {
@@ -116,6 +119,16 @@ export class App implements EngineClient {
     this.engine.start(this);
   }
 
+  /** Render cap in frames per second (0 = uncapped). The simulation does not depend on it. */
+  get targetFps(): number {
+    return this.engine.targetFps;
+  }
+
+  setTargetFps(fps: number): void {
+    this.engine.targetFps = fps;
+    this.hud.syncFps();
+  }
+
   get stats(): StreamingStats {
     const { frustum } = this.streetView;
     let active = 0;
@@ -144,7 +157,7 @@ export class App implements EngineClient {
   /** Cost of the last frame plus what is streamed in. */
   get perf(): PerfSnapshot {
     const { geometries, textures } = this.engine.renderer.info.memory;
-    return { ...this.frameCost, geometries, textures, ...this.stats };
+    return { ...this.frameCost, geometries, textures, cap: this.targetFps, ...this.stats };
   }
 
   fixedUpdate(dt: number): void {
@@ -242,6 +255,13 @@ export class App implements EngineClient {
 function seedFromUrl(): number {
   const param = Number.parseInt(new URLSearchParams(location.search).get('seed') ?? '', 10);
   return Number.isNaN(param) ? Math.floor(Math.random() * 1e9) : param;
+}
+
+/** `?fps=24|30|60|uncapped`; anything else is the default. */
+function fpsFromUrl(): number {
+  const param = new URLSearchParams(location.search).get('fps');
+  if (param === 'uncapped') return 0;
+  return param === '30' || param === '60' ? Number(param) : DEFAULT_FPS;
 }
 
 const windshield = new THREE.Color();
