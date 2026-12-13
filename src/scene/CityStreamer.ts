@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import type { JeepPhysics } from '../engine/JeepPhysics';
 import { clamp, pick } from '../engine/Spring';
 import { createRoutePose, type BuildingPrism, type District, type Route42E } from '../route/Route42E';
-import { applySurfacePaint } from '../shaders/surfacePaint';
 import { BucketedPool, InstancePool, hash, type CorridorFrame } from './city/InstancePool';
 import { Landmarks, occluder, type Occluder } from './city/Landmarks';
 import { facadeMaterial, facadeUniforms, shopSigns } from './city/materials';
@@ -169,14 +168,14 @@ export class CityStreamer {
       ),
     );
     const matte = (color: string, roughness = 0.9, metalness = 0) =>
-      material(applySurfacePaint(new THREE.MeshStandardMaterial({ color, roughness, metalness }), 'city'));
+      material(new THREE.MeshStandardMaterial({ color, roughness, metalness }));
     const white = matte('#ffffff', 0.85);
     const concrete = matte('#9b958c', 0.95);
     const metal = matte('#4a4744', 0.7, 0.3);
     const bark = matte('#5a4534', 1);
     const shedPaint = matte('#2f6f78', 0.6);
     const facades = [facadeMaterial('shopfront'), facadeMaterial('midrise'), facadeMaterial('glass')].map(material);
-    const skyline = material(applySurfacePaint(new THREE.MeshLambertMaterial(), 'city'));
+    const skyline = material(new THREE.MeshLambertMaterial());
     for (const m of [...this.signMaterials, this.lampGlass, this.plazaGlass]) material(m);
 
     const track = (pool: BucketedPool, castShadow: boolean): BucketedPool => {

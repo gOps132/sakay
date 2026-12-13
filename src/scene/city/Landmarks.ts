@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { createRoutePose, type Feature, type Route42E } from '../../route/Route42E';
-import { paintSurfaces } from '../../shaders/surfacePaint';
 import { CABIN } from '../layout';
 import { facadeMaterial, signMaterial } from './materials';
 import { LATERAL } from './RoadRibbon';
@@ -75,7 +74,6 @@ export class Landmarks {
     }
     this.itParkMonument();
     this.flyover();
-    for (const site of this.sites) paintSurfaces(site.group, 'city');
   }
 
   /** Re-seats every site against the new floating origin; returns nearby blockers. */

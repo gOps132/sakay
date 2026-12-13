@@ -10,7 +10,6 @@ import { HalationShader } from '../shaders/halation';
 import { PAINT_DEFAULTS, type PainterlySettings } from '../shaders/painterly';
 import { ScatterShader } from '../shaders/scatter';
 import { StreakShader } from '../shaders/streaks';
-import { surfacePaintUniforms } from '../shaders/surfacePaint';
 import type { AssetLibrary } from './AssetLibrary';
 import type { Atmosphere } from './Atmosphere';
 import { HalfResPass } from './HalfResPass';
@@ -136,12 +135,10 @@ export class PostFX {
     }
     const { strength, brush, impasto } = this.settings;
     this.paint.enabled = strength > 0.001;
-    this.paint.uniforms.uStrength!.value = strength;
-    this.paint.uniforms.uBrush!.value = brush;
-    this.paint.uniforms.uImpasto!.value = impasto;
-    surfacePaintUniforms.uPaintStrength.value = this.paint.enabled ? strength : 0;
-    surfacePaintUniforms.uPaintBrush.value = brush;
-    surfacePaintUniforms.uPaintImpasto.value = impasto;
+    this.paint.strokeUniforms.uBrush!.value = brush;
+    this.paint.strokeUniforms.uImpasto!.value = impasto;
+    this.paint.impastoUniforms.uStrength!.value = strength;
+    this.paint.impastoUniforms.uImpasto!.value = impasto;
 
     // While painting, the finish reads the CSS-resolution result instead of the composer's buffer.
     this.finish.textureID = this.paint.enabled ? 'unused' : 'tDiffuse';
@@ -151,7 +148,7 @@ export class PostFX {
 
   /** Dev inspection of the G-buffer (needs paint on): 0 off, 1 normals, 2 depth, 3 classes. */
   set gbufferDebug(mode: number) {
-    this.paint.uniforms.uDebug!.value = mode;
+    this.paint.debugMode = mode;
   }
 
   setSize(width: number, height: number, pixelRatio: number): void {
@@ -193,11 +190,12 @@ export class PostFX {
     (uniforms.uTint!.value as THREE.Color).copy(k.sunColor);
 
     if (this.paint.enabled) {
-      const paint = this.paint.uniforms;
       const { x, y } = this.camera.rotation;
-      (paint.uLook!.value as THREE.Vector2).set(y, -x);
-      paint.uBeat!.value = Math.floor(elapsed * 10) * 0.35;
-      surfacePaintUniforms.uPaintTime.value = paint.uBeat!.value as number;
+      (this.paint.strokeUniforms.uLook!.value as THREE.Vector2).set(y, -x);
+      const impasto = this.paint.impastoUniforms;
+      (impasto.uSunScreen!.value as THREE.Vector2).copy(uniforms.uSunScreen!.value as THREE.Vector2);
+      impasto.uSunVisibility!.value = uniforms.uSunVisibility!.value;
+      (impasto.uSunColor!.value as THREE.Color).copyLinearToSRGB(k.sunColor);
     }
     const finish = this.finish.uniforms;
     finish.uTime!.value = elapsed % 100;

@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { applySurfacePaint } from '../shaders/surfacePaint';
 import { createRimMaterial } from './materials';
 
 /**
@@ -116,7 +115,6 @@ export class AssetLibrary {
     const material = createRimMaterial({ map, roughness: 0.85, vertexColors: true }, 0.55);
     material.name = 'mat_commuter';
     this.addSway(material);
-    applySurfacePaint(material, 'commuter');
     this.palettes.push(material);
     const write = (slot: number, hex: string) => {
       const rgb = Number.parseInt(hex.slice(1), 16);
@@ -138,7 +136,7 @@ export class AssetLibrary {
 
   /** The one matte material of every prop and shoe; colour comes from the vertices. */
   propMaterial(): THREE.MeshStandardMaterial {
-    this.prop ??= applySurfacePaint(createRimMaterial({ roughness: 0.85, vertexColors: true }, 0.55), 'prop');
+    this.prop ??= createRimMaterial({ roughness: 0.85, vertexColors: true }, 0.55);
     return this.prop;
   }
 
