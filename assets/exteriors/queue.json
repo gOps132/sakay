@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "issue": "gOps132/sakay#4",
+  "adr": "docs/adr/0001-42e-exteriors-pipeline.md",
+  "pipeline": {
+    "forma": "forma-3d@0.4.6",
+    "consolidation": "Blender 4.5 LTS: one mesh, one primitive, one material (mat_exterior)",
+    "authorModel": "gpt-6.3-astra",
+    "batchesPerCycle": 1,
+    "runsPerBatch": 1,
+    "sourceDir": "assets/src/forma/exteriors",
+    "outputDir": "public/assets/exteriors",
+    "gate": "assets/src/blender/verify.py"
+  },
+  "statusValues": ["pending", "in_progress", "done", "blocked"],
+  "prerequisites": [
+    { "id": "approve-exterior-glb", "status": "pending", "task": "Approve exterior .glb assets; update AGENTS.md and assets/ASSET_CONTRACT.md" },
+    { "id": "extend-build-and-verify", "status": "pending", "task": "Add exterior Forma eval, Blender consolidation and verify.py checks to the asset build" }
+  ],
+  "uvPaletteSlots": [
+    { "slot": 0, "name": "wall", "uv": [0.1, 0.5] },
+    { "slot": 1, "name": "trim", "uv": [0.3, 0.5] },
+    { "slot": 2, "name": "roof", "uv": [0.5, 0.5] },
+    { "slot": 3, "name": "glass", "uv": [0.7, 0.5] },
+    { "slot": 4, "name": "signage", "uv": [0.9, 0.5] }
+  ],
+  "conventions": {
+    "units": "metres, in runtime glTF axes",
+    "axes": "+Y up, +Z is the road-facing front; w is along X, d along Z, h along Y",
+    "origin": "centre of the footprint at ground level",
+    "bounds": "w, d, h are the outer bounding box, including overhangs, steps and gates",
+    "style": "Firewatch: flat-shaded faceted forms, strong silhouette, warm golden-hour palette, COLOR_0 for shading only",
+    "uv": "constant per triangle, one palette slot each; 5x1 sRGB preview texture, nearest filtering",
+    "text": "no modelled lettering or brand logos; leave flat signage panels facing +Z",
+    "backFaces": "close every shell; spend detail on the front and the two sides",
+    "reference": "no Google Street View or 3D Tiles; openly licensed photos for eyeball reference only"
+  },
+  "corridorStats": {
+    "source": "public/data/route42e.json",
+    "routeRevision": 202611291318,
+    "method": "Each building is assigned to the district at its nearest path sample. Medians in metres; w and d are the oriented box axes, not necessarily frontage. Heights are mostly district guesses from the bake, not survey data.",
+    "frontageWithinM": 30,
+    "all": { "count": 4394, "frontage": 1410, "w": 11.0, "d": 8.7, "h": 6.1, "shortSide": 7.9, "longSide": 11.8, "h90": 9.3 },
+    "districts": {
+      "itpark": { "count": 24, "frontage": 14, "w": 33.2, "d": 16.2, "h": 20.0, "shortSide": 15.2, "longSide": 33.2, "h90": 38.0 },
+      "uptown": { "count": 313, "frontage": 97, "w": 14.3, "d": 10.5, "h": 7.7, "shortSide": 10.2, "longSide": 16.2, "h90": 19.3 },
+      "capitol": { "count": 567, "frontage": 177, "w": 12.4, "d": 9.6, "h": 6.9, "shortSide": 8.9, "longSide": 13.5, "h90": 12.3 },
+      "banawa": { "count": 1677, "frontage": 487, "w": 10.3, "d": 7.9, "h": 5.9, "shortSide": 7.1, "longSide": 11.0, "h90": 8.8 },
+      "labangon": { "count": 602, "frontage": 200, "w": 11.6, "d": 9.4, "h": 6.4, "shortSide": 8.6, "longSide": 12.7, "h90": 8.9 },
+      "south_highway": { "count": 712, "frontage": 236, "w": 11.3, "d": 8.8, "h": 5.6, "shortSide": 8.3, "longSide": 12.2, "h90": 8.0 },
+      "tabunok": { "count": 128, "frontage": 62, "w": 12.7, "d": 9.5, "h": 6.4, "shortSide": 8.9, "longSide": 14.0, "h90": 8.3 },
+      "talisay": { "count": 371, "frontage": 137, "w": 9.2, "d": 7.7, "h": 5.0, "shortSide": 7.1, "longSide": 10.0, "h90": 7.9 }
+    }
+  },
+  "batches": [
+    {
+      "id": "batch-01-hero-landmarks-a",
+      "status": "pending",
+      "districts": ["capitol", "uptown", "talisay"],
+      "assets": [
+        {
+          "id": "landmark_capitol",
+          "name": "Cebu Provincial Capitol",
+          "w": 64, "d": 24, "h": 25.5,
+          "dimensionSource": "w, d from LANDMARK_SITES; h from Landmarks.ts finial",
+          "maxTris": 4500,
+          "cues": ["pale neoclassical, symmetrical", "taller central pavilion with columned portico and triangular pediment", "colonnaded wings with end pavilions", "drum, dome and lantern over the centre", "plinth and two-level cornices"]
+        },
+        {
+          "id": "landmark_jy_square",
+          "name": "JY Square Mall",
+          "w": 56, "d": 20, "h": 16.4,
+          "dimensionSource": "w, d from LANDMARK_SITES; h from Landmarks.ts sign parapet",
+          "maxTris": 3500,
+          "cues": ["broad low commercial block with three horizontal floor bands", "continuous dark glazed ground floor", "red entrance canopy", "central raised signage parapet, about 20 m wide"]
+        },
+        {
+          "id": "landmark_talisay_city_college",
+          "name": "Talisay City College",
+          "w": 44, "d": 14, "h": 10.9,
+          "dimensionSource": "w, d from LANDMARK_SITES; h from Landmarks.ts roof. Gate posts in the old build sit about 3 m forward of d and stay runtime-placed",
+          "maxTris": 3500,
+          "cues": ["three-storey school block", "open corridors with slab edges at 3.4 m and 6.7 m", "regular columns every 4 m", "terracotta roof slab with overhang", "blue signage panel under the roof"]
+        }
+      ]
+    },
+    {
+      "id": "batch-02-hero-landmarks-b",
+      "status": "pending",
+      "districts": ["itpark", "uptown", "tabunok"],
+      "assets": [
+        {
+          "id": "landmark_itpark_gateway",
+          "name": "Cebu IT Park Gateway and BPO Tower Cluster",
+          "w": 33, "d": 16, "h": 38,
+          "dimensionSource": "proposed from itpark corridor stats (longSide, shortSide, h90)",
+          "maxTris": 4500,
+          "cues": ["two or three stepped glass-curtain towers on a shared podium", "thin floor bands and rooftop plant boxes", "low dark gateway wall with a signage panel at the front"],
+          "placementNote": "Not on the kerb side within the first 150 m of the route: that would block the opening sun (SUNLIT_START)."
+        },
+        {
+          "id": "landmark_up_cebu_frontage",
+          "name": "UP Cebu Frontage",
+          "w": 12, "d": 1, "h": 2.6,
+          "dimensionSource": "one repeatable segment at the 12 m spacing in Landmarks.ts (the site itself has w = d = 0)",
+          "maxTris": 3500,
+          "cues": ["low pale wall with a metal picket fence", "gate pier at one end so repeats read as a rhythm", "raised maroon signage panel usable on one segment", "frontage stays open: acacias behind are placed by the runtime"]
+        },
+        {
+          "id": "landmark_tabunok_flyover_span",
+          "name": "Tabunok Flyover Portal",
+          "w": 9, "d": 18, "h": 7.7,
+          "dimensionSource": "deck width and span piece from Landmarks.ts; h is road level to parapet top",
+          "maxTris": 3500,
+          "cues": ["repeatable concrete viaduct span running along Z", "deck soffit at 6 m with edge girders", "solid side parapets and a drain line", "no columns in the mesh: the runtime places piers clear of the road"]
+        }
+      ]
+    },
+    {
+      "id": "batch-03-kitbash-itpark-uptown",
+      "status": "pending",
+      "districts": ["itpark", "uptown"],
+      "assets": [
+        { "id": "kit_bpo_tower_bay", "name": "BPO glass-curtain tower bay", "w": 13, "d": 13, "h": 35, "maxTris": 1200, "cues": ["curtain-wall grid on the glass slot", "recessed lobby level", "mullions and floor spandrels", "flat roof with plant box"] },
+        { "id": "kit_midrise_condo", "name": "Mid-rise balcony condo", "w": 15, "d": 11, "h": 19, "maxTris": 1200, "cues": ["six storeys with stacked balconies", "solid and railed balcony fronts alternating", "air-conditioner ledges", "water tank on the roof"] },
+        { "id": "kit_strip_cafe", "name": "Strip-mall café frontage", "w": 16, "d": 10, "h": 7.7, "maxTris": 1200, "cues": ["two storeys, wide shopfront glazing", "fabric awnings", "continuous signage band", "planter boxes"] },
+        { "id": "kit_corner_commercial", "name": "Corner commercial block", "w": 16, "d": 12, "h": 12, "maxTris": 1200, "cues": ["chamfered corner entrance", "banded windows wrapping two sides", "parapet with signage panel"] }
+      ]
+    },
+    {
+      "id": "batch-04-kitbash-capitol-banawa",
+      "status": "pending",
+      "districts": ["capitol", "banawa"],
+      "assets": [
+        { "id": "kit_midcentury_shophouse", "name": "Mid-century concrete shophouse", "w": 11, "d": 9, "h": 9, "maxTris": 1200, "cues": ["concrete brise-soleil fins", "jalousie window bands", "shop below, dwelling above", "flat roof with parapet"] },
+        { "id": "kit_cantilever_commercial", "name": "Two-storey cantilevered-awning commercial", "w": 12, "d": 9, "h": 7, "maxTris": 1200, "cues": ["deep concrete cantilever over the sidewalk", "roller shutters on the ground floor", "upper-floor window strip", "signage on the awning fascia"] },
+        { "id": "kit_compound_wall_gate", "name": "Residential compound wall and gate", "w": 11, "d": 8, "h": 5.9, "maxTris": 1200, "cues": ["high perimeter wall at the front with a steel sheet gate", "house roof and upper window showing above it", "gate pillars with lamps"] },
+        { "id": "kit_clinic_bank", "name": "Clinic or bank concrete frontage", "w": 13, "d": 10, "h": 7, "maxTris": 1200, "cues": ["clean plastered facade", "framed glass entrance with steps", "wide signage panel", "small security-guard canopy"] }
+      ]
+    },
+    {
+      "id": "batch-05-kitbash-south-highway",
+      "status": "pending",
+      "districts": ["labangon", "south_highway", "tabunok", "talisay"],
+      "assets": [
+        { "id": "kit_sari_sari", "name": "Sari-sari store with yero roof", "w": 7, "d": 7, "h": 4.3, "maxTris": 1200, "cues": ["grilled service window with a counter", "sloped corrugated yero roof", "bench at the front", "small signage panels"] },
+        { "id": "kit_hardware_bakery_row", "name": "Hardware and bakery rowhouse", "w": 12, "d": 9, "h": 6.4, "maxTris": 1200, "cues": ["two or three narrow bays", "roll-up shutters and a bakery display counter", "upper floor with mismatched windows", "stacked signage panels"] },
+        { "id": "kit_wet_market_stall", "name": "Wet-market awning stall", "w": 9, "d": 6, "h": 3.6, "maxTris": 1200, "cues": ["open stalls on posts", "layered tarpaulin and yero awnings", "produce tables and crates", "hanging signage panel"] },
+        { "id": "kit_waiting_shed", "name": "Concrete waiting shed", "w": 4, "d": 1.8, "h": 2.8, "maxTris": 1200, "cues": ["flat concrete slab roof on posts", "back wall with a signage panel", "long bench", "open toward the road"] }
+      ]
+    },
+    {
+      "id": "batch-06-street-foliage-furniture",
+      "status": "pending",
+      "districts": ["itpark", "uptown", "capitol", "banawa", "labangon", "south_highway", "tabunok", "talisay"],
+      "assets": [
+        { "id": "kit_acacia_crown", "name": "Faceted Firewatch acacia tree crown", "w": 6, "d": 6, "h": 3, "maxTris": 900, "cues": ["broad flattened layered clumps", "a few limb stubs underneath", "origin at the bottom centre of the crown; trunk is placed by the runtime"] },
+        { "id": "kit_coconut_cluster", "name": "Coconut palm cluster", "w": 5, "d": 4, "h": 7.5, "maxTris": 900, "cues": ["two or three curved trunks of different heights", "drooping faceted fronds", "small coconut clusters"] },
+        { "id": "kit_utility_pole", "name": "Cebu utility pole and transformer box", "w": 1.6, "d": 0.8, "h": 7.4, "maxTris": 900, "cues": ["tapered concrete pole", "two crossarms with insulators", "drum transformer on a bracket", "junction boxes and coiled spare cable", "wires stay runtime-drawn"] },
+        { "id": "kit_jeepney_stop", "name": "Jeepney stop sign and shed", "w": 3.8, "d": 1.5, "h": 2.7, "maxTris": 900, "cues": ["light steel shed with a sheet roof", "slim bench", "stop sign panel on a post", "open toward the road"] }
+      ]
+    }
+  ]
+}
