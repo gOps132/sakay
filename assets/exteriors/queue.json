@@ -62,7 +62,7 @@
   "batches": [
     {
       "id": "batch-01-hero-landmarks-a",
-      "status": "pending",
+      "status": "done",
       "tier": "landmarks",
       "districts": ["capitol", "uptown", "talisay"],
       "assets": [

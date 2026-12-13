@@ -64,7 +64,7 @@ export class App implements EngineClient {
     this.physics = new JeepPhysics(this.atmosphere.config, route);
     this.interior = new JeepInterior(this.atmosphere.film, this.atmosphere.rainGlass);
     this.passengers = new Passengers(this.interior.straps, assets, this.seed);
-    this.city = new CityStreamer(route);
+    this.city = new CityStreamer(route, assets.landmarks);
     this.street = new StreetLife(route, this.city);
     this.street.populate(this.physics.s);
     this.streetView = { frustum: new THREE.Frustum(), sunDir: this.atmosphere.sunDir };

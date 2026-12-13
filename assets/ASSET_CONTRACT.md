@@ -161,6 +161,13 @@ missing. It is complete only when the count reads `3/3 sources` (or `4/4`).
 `--previews` renders `bakeoff/stage1_previews/exteriors_<batch-id or all>_lineup.png`,
 with each asset scaled to fill its own cell, in the order printed by the build.
 
+## Runtime
+
+`AssetLibrary` loads the hero landmarks (`HERO_LANDMARKS`) once and frees their geometry,
+material and palette texture in `releaseGPU`. `Landmarks` places each at its route
+feature, origin on the ground and +Z toward the road, and draws the names on the blank
+signage panels. `litWindows` adds the night glow to the `glass` slot.
+
 ## Authoring
 
 - Forma is Z-up, in metres: `w` along X, `d` along Y, `h` along Z. The
