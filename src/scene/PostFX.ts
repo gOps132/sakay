@@ -106,6 +106,8 @@ export class PostFX {
   private readonly finish = new ShaderPass(FinishShader);
   private readonly sunPoint = new THREE.Vector3();
   private readonly forward = new THREE.Vector3();
+  private readonly sunView = new THREE.Vector3();
+  private readonly motionView = new THREE.Vector3();
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
@@ -135,6 +137,7 @@ export class PostFX {
     }
     const { strength, brush, impasto } = this.settings;
     this.paint.enabled = strength > 0.001;
+    this.paint.strokeUniforms.uStrength!.value = strength;
     this.paint.strokeUniforms.uBrush!.value = brush;
     this.paint.strokeUniforms.uImpasto!.value = impasto;
     this.paint.impastoUniforms.uStrength!.value = strength;
@@ -159,7 +162,7 @@ export class PostFX {
     (this.finish.uniforms.uResolution!.value as THREE.Vector2).set(width, height);
   }
 
-  update(elapsed: number, atmosphere: Atmosphere): void {
+  update(elapsed: number, atmosphere: Atmosphere, speed = 0): void {
     const k = atmosphere.config;
     this.renderer.toneMappingExposure = k.exposure;
 
@@ -191,7 +194,17 @@ export class PostFX {
 
     if (this.paint.enabled) {
       const { x, y } = this.camera.rotation;
-      (this.paint.strokeUniforms.uLook!.value as THREE.Vector2).set(y, -x);
+      const strokes = this.paint.strokeUniforms;
+      (strokes.uLook!.value as THREE.Vector2).set(y, -x);
+      (strokes.uSunScreen!.value as THREE.Vector2).copy(uniforms.uSunScreen!.value as THREE.Vector2);
+      strokes.uSunVisibility!.value = uniforms.uSunVisibility!.value;
+      this.sunView.copy(atmosphere.sunDir).transformDirection(this.camera.matrixWorldInverse);
+      (strokes.uSunDirView!.value as THREE.Vector3).copy(this.sunView);
+      // Passing street moves +Z in cabin space; project into camera XY for travel-parallax flow.
+      this.motionView.set(0, 0, 1).transformDirection(this.camera.matrixWorldInverse);
+      const speedFactor = clamp(speed / 12.8, 0, 1.5);
+      (strokes.uMotion!.value as THREE.Vector2).set(this.motionView.x * speedFactor, this.motionView.y * speedFactor);
+
       const impasto = this.paint.impastoUniforms;
       (impasto.uSunScreen!.value as THREE.Vector2).copy(uniforms.uSunScreen!.value as THREE.Vector2);
       impasto.uSunVisibility!.value = uniforms.uSunVisibility!.value;

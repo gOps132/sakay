@@ -13,7 +13,7 @@ import { InstancePool } from './scene/city/InstancePool';
 import { PostFX } from './scene/PostFX';
 import { StreetLife, type StreetView } from './scene/StreetLife';
 import { Hud } from './ui/Hud';
-import type { PainterlySettings } from './shaders/painterly';
+import { PAINT_DEFAULTS, type PainterlySettings } from './shaders/painterly';
 import type { PerfSnapshot } from './ui/PerfHud';
 
 /** What is streamed in and what the last frame culled. */
@@ -71,7 +71,7 @@ export class App implements EngineClient {
     this.view = new SeatedCamera(this.engine.renderer.domElement);
     this.scene.add(this.interior.group, this.passengers.group, this.city.group);
     this.post = new PostFX(this.engine.renderer, this.scene, this.view.camera, assets.clothUniforms);
-    this.post.setPainterly({ strength: Number(new URLSearchParams(location.search).get('painterly')) });
+    this.post.setPainterly({ ...PAINT_DEFAULTS, strength: painterlyFromUrl() });
     // Totals across every pass of a frame, not just the last one.
     this.engine.renderer.info.autoReset = false;
 
@@ -202,7 +202,7 @@ export class App implements EngineClient {
       windshieldGlow: windshield.copy(look.skyHorizon).multiplyScalar(0.32),
     });
     this.passengers.update(dt, physics);
-    this.post.update(elapsed, atmosphere);
+    this.post.update(elapsed, atmosphere, physics.speed);
     this.sound.update(dt, physics.speed, physics.accelLong, look.rain);
     this.hud.setRoutePosition(physics.s, physics.pose);
     this.hud.setRideStatus(physics.lugarRequested, physics.speedKmh, physics.state === 'STOPPED_DOOR_OPEN');
@@ -275,6 +275,15 @@ function fpsFromUrl(): number {
   const param = new URLSearchParams(location.search).get('fps');
   if (param === 'uncapped') return 0;
   return param === '30' || param === '60' ? Number(param) : DEFAULT_FPS;
+}
+
+/** `?painterly=0|off|0..1`; omitted falls back to `PAINT_DEFAULTS.strength`. */
+function painterlyFromUrl(): number {
+  const param = new URLSearchParams(location.search).get('painterly');
+  if (param === null || param === '') return PAINT_DEFAULTS.strength;
+  if (param === 'off' || param === 'false') return 0;
+  const value = Number(param);
+  return Number.isFinite(value) ? value : PAINT_DEFAULTS.strength;
 }
 
 const windshield = new THREE.Color();

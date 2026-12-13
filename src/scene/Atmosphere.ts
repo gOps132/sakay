@@ -100,7 +100,7 @@ export const MOODS: Record<MoodId, MoodPreset> = {
   },
 };
 
-export const DEFAULT_PREFERENCES = { astigmatism: 0.3, grain: 0.45, cruiseSpeed: 28, suspensionSway: 1 };
+export const DEFAULT_PREFERENCES = { astigmatism: 1.85, grain: 0.43, cruiseSpeed: 46, suspensionSway: 1.9 };
 
 function clonePreset<T extends object>(preset: T): T {
   const copy = { ...preset } as Record<string, unknown>;
@@ -115,9 +115,9 @@ function clonePreset<T extends object>(preset: T): T {
  * reads; it eases toward `target`, which mood pills and lab sliders write.
  */
 export class Atmosphere {
-  mood: MoodId = 'golden';
-  readonly config: AtmosphereConfig = { ...clonePreset(MOODS.golden), ...DEFAULT_PREFERENCES };
-  readonly target: AtmosphereConfig = { ...clonePreset(MOODS.golden), ...DEFAULT_PREFERENCES };
+  mood: MoodId = 'night';
+  readonly config: AtmosphereConfig = { ...clonePreset(MOODS.night), ...DEFAULT_PREFERENCES };
+  readonly target: AtmosphereConfig = { ...clonePreset(MOODS.night), ...DEFAULT_PREFERENCES };
 
   /** Sun direction in cabin space, refreshed from the jeep's heading each frame. */
   readonly sunDir = new THREE.Vector3();
@@ -154,7 +154,7 @@ export class Atmosphere {
     private readonly openingHeading: number,
   ) {
     this.heading = openingHeading;
-    this.config.sunAzimuth = this.target.sunAzimuth = this.bearing(MOODS.golden.sunAzimuth);
+    this.config.sunAzimuth = this.target.sunAzimuth = this.bearing(MOODS.night.sunAzimuth);
     const pmrem = new THREE.PMREMGenerator(renderer);
     const room = new RoomEnvironment();
     this.environment = pmrem.fromScene(room, 0.04);

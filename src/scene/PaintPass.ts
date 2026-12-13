@@ -73,9 +73,19 @@ export class PaintPass extends Pass {
   override render(renderer: THREE.WebGLRenderer, _write: THREE.WebGLRenderTarget, read: THREE.WebGLRenderTarget): void {
     this.semantic.render(renderer, this.scene, this.camera);
 
-    // Pass 1: Voronoi SDF brushstroke reconstruction -> RGBA (painted RGB + paintHeight A).
     this.strokesMaterial.uniforms.tDiffuse!.value = read.texture;
     this.quad.material = this.strokesMaterial;
+
+    // Fast 1-pass path when impasto is off (default) or in G-buffer debug mode: skip strokeTarget & Pass 2.
+    const impasto = this.impastoMaterial.uniforms.uImpasto!.value as number;
+    const debug = this.strokesMaterial.uniforms.uDebug!.value as number;
+    if (impasto <= 0.001 || debug > 0) {
+      renderer.setRenderTarget(this.target);
+      this.quad.render(renderer);
+      return;
+    }
+
+    // Pass 1: Voronoi SDF brushstroke reconstruction -> RGBA (painted RGB + paintHeight A).
     renderer.setRenderTarget(this.strokeTarget);
     this.quad.render(renderer);
 

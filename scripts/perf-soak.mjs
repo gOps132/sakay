@@ -437,7 +437,7 @@ try {
   browser = await launch();
   say('# sakay perf soak');
   say();
-  say(`Chrome ${browser.version()}, ${new Date().toISOString()}, painterly ${PAINTERLY ?? 'off'}`);
+  say(`Chrome ${browser.version()}, ${new Date().toISOString()}, painterly ${PAINTERLY ?? 'default'}`);
   // Headroom and leaks are judged at 60 fps; the 24 fps default has its own check.
   await soak(browser, `${url}?fps=60`);
   await frameRates(browser, `${url}?fps=60`);
