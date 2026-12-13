@@ -39,6 +39,27 @@ export interface Palette {
   paint(skin: string, top: string, bottom: string, hair: string): void;
 }
 
+/**
+ * Commuter sway, shared with the semantic pass so both draw the same silhouette.
+ * The offset depends only on bind position and weight, never on the normal: flat shading
+ * repeats a corner once per face, and the copies must move together or the faces part.
+ */
+export const SWAY_PARS = /* glsl */ `
+  attribute float sway;
+  uniform float uTime;
+  uniform vec3 uSway;
+  uniform float uFlutter;
+`;
+/** Goes straight after `#include <skinning_vertex>`. */
+export const SWAY_VERTEX = /* glsl */ `
+  {
+    float ripple = sin(uTime * 11.0 + position.x * 31.0 + position.y * 23.0);
+    vec3 flutter = vec3(sin(position.z * 19.0), 0.0, cos(position.x * 19.0));
+    // Row-vector product: cabin-space sway into the rider's own axes.
+    transformed += sway * (uSway * mat3(modelMatrix) + flutter * (ripple * uFlutter));
+  }
+`;
+
 export class AssetLibrary {
   /** Drives the flutter of hems, sleeves and hair; written once per frame. */
   readonly clothUniforms = {
@@ -164,35 +185,15 @@ export class AssetLibrary {
     yield* Object.values(this.props);
   }
 
-  /**
-   * Flutter and ride sway for hems, sleeve ends and hair tips, scaled by `weighSway`'s weights.
-   * The offset depends only on bind position and weight, never on the normal: flat shading
-   * repeats a corner once per face, and the copies must move together or the faces part.
-   */
+  /** Flutter and ride sway for hems, sleeve ends and hair tips, scaled by `weighSway`'s weights. */
   private addSway(material: THREE.MeshStandardMaterial): void {
     const rim = material.onBeforeCompile.bind(material);
     material.onBeforeCompile = (shader, renderer) => {
       rim(shader, renderer);
       Object.assign(shader.uniforms, this.clothUniforms);
       shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-          attribute float sway;
-          uniform float uTime;
-          uniform vec3 uSway;
-          uniform float uFlutter;`,
-        )
-        .replace(
-          '#include <skinning_vertex>',
-          `#include <skinning_vertex>
-          {
-            float ripple = sin(uTime * 11.0 + position.x * 31.0 + position.y * 23.0);
-            vec3 flutter = vec3(sin(position.z * 19.0), 0.0, cos(position.x * 19.0));
-            // Row-vector product: cabin-space sway into the rider's own axes.
-            transformed += sway * (uSway * mat3(modelMatrix) + flutter * (ripple * uFlutter));
-          }`,
-        );
+        .replace('#include <common>', `#include <common>\n${SWAY_PARS}`)
+        .replace('#include <skinning_vertex>', `#include <skinning_vertex>\n${SWAY_VERTEX}`);
     };
     material.customProgramCacheKey = () => 'sakay-commuter';
   }

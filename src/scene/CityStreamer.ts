@@ -128,6 +128,7 @@ export class CityStreamer {
   private readonly rainUniforms = { uTime: { value: 0 }, uAmount: { value: 0 }, uDrift: { value: 0 } };
 
   constructor(private readonly route: Route42E) {
+    this.group.userData.semanticClass = 'city';
     this.group.add(this.sway);
     this.sway.add(this.turn);
     this.turn.add(this.content);
