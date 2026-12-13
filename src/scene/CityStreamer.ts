@@ -6,6 +6,7 @@ import { BucketedPool, InstancePool, hash, type CorridorFrame } from './city/Ins
 import { Landmarks, occluder, type Occluder } from './city/Landmarks';
 import { facadeMaterial, facadeUniforms, shopSigns } from './city/materials';
 import { LATERAL, RoadRibbon } from './city/RoadRibbon';
+import type { AssetLibrary } from './AssetLibrary';
 import { CABIN } from './layout';
 
 const ROAD = CABIN.road;
@@ -127,7 +128,10 @@ export class CityStreamer {
   private readonly rainStreaks: THREE.LineSegments;
   private readonly rainUniforms = { uTime: { value: 0 }, uAmount: { value: 0 }, uDrift: { value: 0 } };
 
-  constructor(private readonly route: Route42E) {
+  constructor(
+    private readonly route: Route42E,
+    exteriors: AssetLibrary['landmarks'],
+  ) {
     this.group.add(this.sway);
     this.sway.add(this.turn);
     this.turn.add(this.content);
@@ -147,7 +151,7 @@ export class CityStreamer {
     }
 
     this.road = new RoadRibbon(this.content, route);
-    this.landmarks = new Landmarks(this.content, route);
+    this.landmarks = new Landmarks(this.content, route, exteriors);
 
     const geometry = <T extends THREE.BufferGeometry>(g: T): T => (this.geometries.push(g), g);
     const material = <T extends THREE.Material>(m: T): T => (this.materials.push(m), m);

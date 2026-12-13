@@ -89,6 +89,33 @@ export function facadeMaterial(style: FacadeStyle): THREE.MeshStandardMaterial {
   return material;
 }
 
+/**
+ * Night windows for an exterior model: the faces on the palette's `glass` slot glow
+ * with the facades, pane by pane. Nothing else about the authored material changes.
+ */
+export function litWindows(material: THREE.MeshStandardMaterial): void {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindowGlow = facadeUniforms.uWindowGlow;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPane;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPane = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uWindowGlow;\nvarying vec3 vPane;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          // Slot 3 of the 5x1 palette is glass.
+          float glass = step(0.6, vMapUv.x) * step(vMapUv.x, 0.8);
+          vec3 cell = floor(vPane / vec3(2.96, 3.3, 2.96) + 0.5);
+          float seed = fract(sin(dot(cell, vec3(41.3, 289.1, 97.7))) * 43758.5453);
+          totalEmissiveRadiance += vec3(1.0, 0.62, 0.28) * glass * step(0.45, seed) * uWindowGlow * (0.3 + 0.6 * seed);
+        }`,
+      );
+  };
+  material.customProgramCacheKey = () => 'sakay-exterior';
+}
+
 const SIGN_TEXT: [string, string, string][] = [
   ['SARI-SARI', '#f2e3c2', '#9c3524'],
   ['PHARMACY', '#e8f1ea', '#23704a'],

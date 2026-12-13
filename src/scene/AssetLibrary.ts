@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { litWindows } from './city/materials';
 import { createRimMaterial } from './materials';
 
 /**
- * The offline-baked commuter library (`npm run build:assets`, see `assets/ASSET_CONTRACT.md`):
- * loaded once from `public/assets/`, then shared by every rider.
+ * The offline-baked commuter and exterior libraries (`npm run build:assets`, see
+ * `assets/ASSET_CONTRACT.md`): loaded once from `public/assets/`, then shared.
  */
 
 export const BUILDS = ['slim', 'average', 'stocky', 'heavy', 'student'] as const;
@@ -13,6 +14,20 @@ export const STUDENT = BUILDS.indexOf('student');
 export const FOOTWEAR = ['tsinelas', 'slides', 'clogs', 'sneakers', 'black_shoes'] as const;
 export const PROPS = ['sling_bag', 'bpo_lanyard', 'phone', 'tote_bag', 'umbrella', 'sunglasses'] as const;
 export type Prop = (typeof PROPS)[number];
+
+/** The hero landmark models, keyed by the route feature each one stands on. */
+export const HERO_LANDMARKS = {
+  capitol: 'landmark_capitol',
+  jysquare: 'landmark_jy_square',
+  tcc: 'landmark_talisay_city_college',
+} as const;
+export type HeroLandmark = keyof typeof HERO_LANDMARKS;
+
+/** One exterior model: a single mesh with its palette material. */
+export interface Exterior {
+  geometry: THREE.BufferGeometry;
+  material: THREE.MeshStandardMaterial;
+}
 
 export const BONES = [
   'pelvis', 'spine', 'chest', 'neck', 'head',
@@ -57,6 +72,7 @@ export class AssetLibrary {
     /** Right shoes and their mirrored left copies, in `FOOTWEAR` order. */
     readonly footwear: { right: THREE.BufferGeometry; left: THREE.BufferGeometry }[],
     readonly props: Record<Prop, THREE.BufferGeometry>,
+    readonly landmarks: Record<HeroLandmark, Exterior>,
   ) {}
 
   static async load(baseUrl: string): Promise<AssetLibrary> {
@@ -68,15 +84,23 @@ export class AssetLibrary {
       for (const material of [mesh.material].flat()) material.dispose();
       return mesh.geometry;
     };
-    const [commuters, shoes, props] = await Promise.all([
+    const exterior = async (id: string): Promise<Exterior> => {
+      const scene = await load(`exteriors/landmarks/${id}`);
+      const mesh = scene.getObjectByProperty('isMesh', true) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+      litWindows(mesh.material);
+      return { geometry: mesh.geometry, material: mesh.material };
+    };
+    const [commuters, shoes, props, landmarks] = await Promise.all([
       Promise.all(BUILDS.map(async (build) => template(await load(`npc/commuter_${build}`)))),
       Promise.all(FOOTWEAR.map((name) => geometry(`footwear_${name}`))),
       Promise.all(PROPS.map((name) => geometry(`prop_${name}`))),
+      Promise.all(Object.entries(HERO_LANDMARKS).map(async ([type, id]) => [type, await exterior(id)] as const)),
     ]);
     return new AssetLibrary(
       commuters,
       shoes.map((right) => ({ right, left: mirrored(right) })),
       Object.fromEntries(PROPS.map((name, i) => [name, props[i]!])) as Record<Prop, THREE.BufferGeometry>,
+      Object.fromEntries(landmarks) as Record<HeroLandmark, Exterior>,
     );
   }
 
@@ -139,6 +163,11 @@ export class AssetLibrary {
     this.palettes.length = 0;
     this.prop?.dispose();
     this.prop = null;
+    for (const { geometry, material } of Object.values(this.landmarks)) {
+      geometry.dispose();
+      material.map!.dispose();
+      material.dispose();
+    }
   }
 
   /** Full teardown. The library cannot be used afterwards. */

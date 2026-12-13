@@ -16,7 +16,7 @@ const loading = document.querySelector<HTMLElement>('.loading');
 if (!container || !hud) throw new Error('Missing #app or #hud');
 
 async function board(container: HTMLElement, hud: HTMLElement): Promise<void> {
-  let failure = 'The 42E route data or commuter models did not load. Reload to try again.';
+  let failure = 'The 42E route data or 3D models did not load. Reload to try again.';
   try {
     const [route, assets] = await Promise.all([
       Route42E.load(`${import.meta.env.BASE_URL}data/route42e.json`),
