@@ -1,6 +1,7 @@
 """Validate shipped GLBs and exercise their actual skin modifiers after reimport."""
 
 import json, math, struct, sys
+from collections import Counter
 from pathlib import Path
 import bpy as b
 from mathutils import Matrix, Vector
@@ -53,8 +54,59 @@ def check(file):
         f"| {file.stem} | {tris} | {verts} | 1 | {len(materials)} | {len(joints)} | {total / 1000:.3f} |",
         flush=True,
     )
+    if npc:
+        seams(g, data[28 + size :], file)
     limit = {"prop_phone": 1400, "prop_sling_bag": 1500}.get(file.stem, 1600)
     assert 0 < tris <= (2600 if npc else limit), file
+
+
+def seams(g, blob, file):
+    """Flat shading repeats each corner per face; the copies must stay one surface."""
+
+    def read(index):
+        a = g["accessors"][index]
+        view = g["bufferViews"][a["bufferView"]]
+        form = {5121: "B", 5123: "H", 5125: "I", 5126: "f"}[a["componentType"]]
+        form = "<%d%s" % ({"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]], form)
+        stride = view.get("byteStride", struct.calcsize(form))
+        start = view.get("byteOffset", 0) + a.get("byteOffset", 0)
+        return [struct.unpack_from(form, blob, start + i * stride) for i in range(a["count"])]
+
+    primitive = g["meshes"][0]["primitives"][0]
+    attributes = primitive["attributes"]
+    ids, skin, region = {}, {}, {}
+    corner = [
+        ids.setdefault(tuple(round(c * 1e5) for c in p), len(ids))
+        for p in read(attributes["POSITION"])
+    ]
+    for i, joints, weights, uv in zip(
+        corner,
+        read(attributes["JOINTS_0"]),
+        read(attributes["WEIGHTS_0"]),
+        read(attributes["TEXCOORD_0"]),
+    ):
+        binding = sorted((j, w) for j, w in zip(joints, weights) if w)
+        assert skin.setdefault(i, binding) == binding, (file, "split skin weights")
+        region.setdefault(i, set()).add(int(uv[0] * 5))
+    index = [corner[i] for (i,) in read(primitive["indices"])]
+    edges = Counter()
+    parent = list(range(len(ids)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = i = parent[parent[i]]
+        return i
+
+    for a, b_, c in zip(index[0::3], index[1::3], index[2::3]):
+        edges.update([(a, b_), (b_, c), (c, a)])
+        parent[root(b_)] = root(a)
+        parent[root(c)] = root(a)
+    assert all(n == edges[(b_, a)] for (a, b_), n in edges.items()), (file, "open seam")
+    cloth = {}
+    for i, regions in region.items():
+        cloth.setdefault(root(i), set()).update(regions & {1, 2, 3})
+    # The runtime sways a whole shell as one cloth type.
+    assert all(len(kinds) <= 1 for kinds in cloth.values()), (file, "mixed cloth shell")
 
 
 def load(file):

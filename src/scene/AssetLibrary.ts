@@ -165,8 +165,9 @@ export class AssetLibrary {
   }
 
   /**
-   * Flutter and ride sway for hems, sleeve ends and hair tips. The palette U coordinate names
-   * the region (.3 top, .5 bottom, .7 hair) and bind-pose height says how loose a vertex is.
+   * Flutter and ride sway for hems, sleeve ends and hair tips, scaled by `weighSway`'s weights.
+   * The offset depends only on bind position and weight, never on the normal: flat shading
+   * repeats a corner once per face, and the copies must move together or the faces part.
    */
   private addSway(material: THREE.MeshStandardMaterial): void {
     const rim = material.onBeforeCompile.bind(material);
@@ -177,6 +178,7 @@ export class AssetLibrary {
         .replace(
           '#include <common>',
           `#include <common>
+          attribute float sway;
           uniform float uTime;
           uniform vec3 uSway;
           uniform float uFlutter;`,
@@ -185,17 +187,10 @@ export class AssetLibrary {
           '#include <skinning_vertex>',
           `#include <skinning_vertex>
           {
-            float top = step(abs(uv.x - 0.3), 0.05) * max(
-              1.0 - smoothstep(0.87, 1.04, position.y),
-              smoothstep(0.2, 0.25, abs(position.x)) * (1.0 - smoothstep(1.09, 1.2, position.y)));
-            float bottom = step(abs(uv.x - 0.5), 0.05) * max(
-              smoothstep(0.48, 0.53, position.y) * (1.0 - smoothstep(0.54, 0.66, position.y)),
-              0.6 * (1.0 - smoothstep(0.12, 0.3, position.y)));
-            float hair = step(abs(uv.x - 0.7), 0.05) * (1.0 - smoothstep(1.4, 1.66, position.y));
-            float loose = top + bottom + 1.5 * hair;
             float ripple = sin(uTime * 11.0 + position.x * 31.0 + position.y * 23.0);
+            vec3 flutter = vec3(sin(position.z * 19.0), 0.0, cos(position.x * 19.0));
             // Row-vector product: cabin-space sway into the rider's own axes.
-            transformed += loose * (uSway * mat3(modelMatrix) + normal * ripple * uFlutter);
+            transformed += sway * (uSway * mat3(modelMatrix) + flutter * (ripple * uFlutter));
           }`,
         );
     };
@@ -220,12 +215,68 @@ function template(scene: THREE.Object3D): CommuterTemplate {
   scene.traverse((object) => {
     const mesh = object as THREE.Mesh;
     if (!mesh.isMesh) return;
+    weighSway(mesh.geometry);
     for (const material of [mesh.material].flat()) {
       (material as THREE.MeshStandardMaterial).map?.dispose();
       material.dispose();
     }
   });
   return { scene, bind };
+}
+
+/**
+ * Gives each vertex its `sway` weight. A shell (faces joined at shared corners) takes one
+ * cloth type from its palette U (.3 top, .5 bottom, .7 hair), trim and cuffs included, and
+ * the weight then depends on bind position alone, so no edge inside a shell can split.
+ */
+function weighSway(geometry: THREE.BufferGeometry): void {
+  const position = geometry.getAttribute('position');
+  const uv = geometry.getAttribute('uv');
+  const index = geometry.index!;
+  // Weld the per-face copies of each corner, then join corners that share a triangle.
+  const corners = new Map<string, number>();
+  const corner = new Int32Array(position.count);
+  for (let i = 0; i < position.count; i++) {
+    const key = `${position.getX(i).toFixed(5)},${position.getY(i).toFixed(5)},${position.getZ(i).toFixed(5)}`;
+    let id = corners.get(key);
+    if (id === undefined) corners.set(key, (id = corners.size));
+    corner[i] = id;
+  }
+  const parent = Int32Array.from({ length: corners.size }, (_, i) => i);
+  const root = (i: number) => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]!]!;
+    return i;
+  };
+  const shell = (vertex: number) => root(corner[vertex]!);
+  for (let i = 0; i < index.count; i += 3) {
+    for (const k of [1, 2]) parent[shell(index.getX(i + k))] = shell(index.getX(i));
+  }
+  const cloth = new Uint8Array(corners.size);
+  for (let i = 0; i < position.count; i++) {
+    const region = Math.floor(uv.getX(i) * 5);
+    if (region >= 1 && region <= 3) cloth[shell(i)] = region;
+  }
+
+  const { smoothstep } = THREE.MathUtils;
+  const weights = new Float32Array(position.count);
+  for (let i = 0; i < position.count; i++) {
+    const x = Math.abs(position.getX(i));
+    const y = position.getY(i);
+    const region = cloth[shell(i)];
+    if (region === 1) {
+      // Shirt hem, and the sleeve ends out past the torso.
+      weights[i] = Math.max(1 - smoothstep(y, 0.87, 1.04), smoothstep(x, 0.2, 0.25) * (1 - smoothstep(y, 1.09, 1.2)));
+    } else if (region === 2) {
+      // Shorts hem at the knee, trouser hem at the ankle.
+      weights[i] = Math.max(
+        smoothstep(y, 0.48, 0.53) * (1 - smoothstep(y, 0.54, 0.66)),
+        0.6 * (1 - smoothstep(y, 0.12, 0.3)),
+      );
+    } else if (region === 3) {
+      weights[i] = 1.5 * (1 - smoothstep(y, 1.4, 1.66));
+    }
+  }
+  geometry.setAttribute('sway', new THREE.BufferAttribute(weights, 1));
 }
 
 /** Left-foot copy: mirrored in X with the winding flipped, so normals still face out. */

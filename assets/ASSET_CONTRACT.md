@@ -129,3 +129,12 @@ including normal splits. KB = 1,000 bytes. One mesh means one glTF mesh.
 | prop_tote_bag | 932 | 1816 | 1 | 1 | 0 | 72.152 |
 | prop_umbrella | 1016 | 1931 | 1 | 1 | 0 | 76.792 |
 | prop_sunglasses | 484 | 796 | 1 | 1 | 0 | 32.744 |
+
+## Seams and sway
+
+Flat shading repeats a corner once per face. `verify.py` fails the build if the copies of a
+corner carry different skin weights, if an edge is left open, or if one shell (faces joined
+at shared corners) mixes top, bottom and hair regions. At run time `AssetLibrary` sways a
+shell as one cloth type, by an offset that depends on bind position alone. Never displace a
+commuter vertex along its normal, or by a per-face value such as its palette region: the
+copies move apart and the faces split.
