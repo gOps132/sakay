@@ -13,6 +13,7 @@ import { InstancePool } from './scene/city/InstancePool';
 import { PostFX } from './scene/PostFX';
 import { StreetLife, type StreetView } from './scene/StreetLife';
 import { Hud } from './ui/Hud';
+import type { PainterlySettings } from './shaders/painterly';
 import type { PerfSnapshot } from './ui/PerfHud';
 
 /** What is streamed in and what the last frame culled. */
@@ -70,6 +71,7 @@ export class App implements EngineClient {
     this.view = new SeatedCamera(this.engine.renderer.domElement);
     this.scene.add(this.interior.group, this.passengers.group, this.city.group);
     this.post = new PostFX(this.engine.renderer, this.scene, this.view.camera);
+    this.post.setPainterly({ strength: Number(new URLSearchParams(location.search).get('painterly')) });
     // Totals across every pass of a frame, not just the last one.
     this.engine.renderer.info.autoReset = false;
 
@@ -87,6 +89,8 @@ export class App implements EngineClient {
       readPerf: () => this.perf,
       targetFps: () => this.targetFps,
       setTargetFps: (fps) => this.setTargetFps(fps),
+      painterly: this.painterly,
+      setPainterly: (values) => this.setPainterly(values),
     }, route);
 
     this.physics.on('warp', () => {
@@ -127,6 +131,15 @@ export class App implements EngineClient {
   setTargetFps(fps: number): void {
     this.engine.targetFps = fps;
     this.hud.syncFps();
+  }
+
+  get painterly(): Readonly<PainterlySettings> {
+    return this.post.painterly;
+  }
+
+  setPainterly(values: Partial<PainterlySettings>): void {
+    this.post.setPainterly(values);
+    this.hud.syncPainterly();
   }
 
   get stats(): StreamingStats {

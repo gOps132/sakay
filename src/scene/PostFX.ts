@@ -7,6 +7,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { clamp, smoothstep } from '../engine/Spring';
 import { FinishShader } from '../shaders/finish';
 import { HalationShader } from '../shaders/halation';
+import { PAINT_DEFAULTS, PainterlyShader, type PainterlySettings } from '../shaders/painterly';
 import { ScatterShader } from '../shaders/scatter';
 import { StreakShader } from '../shaders/streaks';
 import type { Atmosphere } from './Atmosphere';
@@ -91,13 +92,15 @@ function shaderMaterial(shader: { name: string; uniforms: Record<string, THREE.I
   });
 }
 
-/** Scene → bloom → astigmatism/halation/flare (linear HDR) → tone map → analog finish. */
+/** Scene → bloom → astigmatism/halation/flare (linear HDR) → tone map → paint → analog finish. */
 export class PostFX {
   analogFinish = true;
 
   private readonly composer: EffectComposer;
   private readonly stage: SceneStage;
   private readonly output = new OutputPass();
+  private readonly paint = new ShaderPass(PainterlyShader);
+  private readonly settings = { ...PAINT_DEFAULTS };
   private readonly finish = new ShaderPass(FinishShader);
   private readonly sunPoint = new THREE.Vector3();
   private readonly forward = new THREE.Vector3();
@@ -112,13 +115,32 @@ export class PostFX {
     this.stage = new SceneStage(scene, camera);
     this.composer.addPass(this.stage);
     this.composer.addPass(this.output);
+    this.paint.enabled = false;
+    this.composer.addPass(this.paint);
     this.composer.addPass(this.finish);
+  }
+
+  get painterly(): Readonly<PainterlySettings> {
+    return this.settings;
+  }
+
+  setPainterly(values: Partial<PainterlySettings>): void {
+    for (const key of ['strength', 'brush', 'impasto'] as const) {
+      const value = values[key];
+      if (value !== undefined && Number.isFinite(value)) this.settings[key] = clamp(value, 0, 1);
+    }
+    const { strength, brush, impasto } = this.settings;
+    this.paint.enabled = strength > 0.001;
+    this.paint.uniforms.uStrength!.value = strength;
+    this.paint.uniforms.uBrush!.value = brush;
+    this.paint.uniforms.uImpasto!.value = impasto;
   }
 
   setSize(width: number, height: number, pixelRatio: number): void {
     this.stage.pixelRatio = pixelRatio;
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(width, height);
+    (this.paint.uniforms.uResolution!.value as THREE.Vector2).set(width, height);
     (this.finish.uniforms.uResolution!.value as THREE.Vector2).set(width, height);
   }
 
@@ -152,6 +174,12 @@ export class PostFX {
     streaks.material.uniforms.uAstigmatism!.value = k.astigmatism;
     (uniforms.uTint!.value as THREE.Color).copy(k.sunColor);
 
+    if (this.paint.enabled) {
+      const paint = this.paint.uniforms;
+      const { x, y } = this.camera.rotation;
+      (paint.uLook!.value as THREE.Vector2).set(y, -x);
+      paint.uBeat!.value = Math.floor(elapsed * 10) * 0.35;
+    }
     const finish = this.finish.uniforms;
     finish.uTime!.value = elapsed % 100;
     finish.uGrain!.value = this.analogFinish ? k.grain : 0;
@@ -163,7 +191,7 @@ export class PostFX {
     this.composer.render();
   }
 
-  /** Draws one frame with every optional pass on, so nothing is left to upload later. */
+  /** Warm the streaks even when disabled; experimental paint stays opt-in. */
   prewarm(): void {
     const amount = this.stage.streaks.material.uniforms.uAstigmatism!;
     const previous = amount.value as number;
@@ -175,6 +203,7 @@ export class PostFX {
   dispose(): void {
     this.stage.dispose();
     this.output.dispose();
+    this.paint.dispose();
     this.finish.dispose();
     this.composer.dispose();
   }
