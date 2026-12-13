@@ -1,16 +1,16 @@
 # 42E commuter library
 
-`npm run build:assets` rebuilds and verifies all 15 binaries. Use Node 22, npm/npx,
+`npm run build:assets` rebuilds and verifies all 16 binaries. Use Node 22, npm/npx,
 Forma 0.4.6 (pinned in the script) and Blender 4.5.1 LTS. Set `BLENDER` to the
 executable path if different from `/Applications/Blender.app/Contents/MacOS/Blender`.
 The first npx run needs registry access; the GLBs have no external dependencies.
 `npm run build:assets -- --previews` also renders the imported binaries to
 `bakeoff/stage1_previews/{commuters,props}_lineup.png`. Props use individual
-preview scales; the four people share one scale.
+preview scales; the five people share one scale.
 
 ## Bind pose
 
-`public/assets/npc/commuter_{slim,average,stocky,heavy}.glb`: metres, +Y up,
+`public/assets/npc/commuter_{slim,average,stocky,heavy,student}.glb`: metres, +Y up,
 +Z facing the aisle, +X anatomical left (`_L`, hands/feet index 0). Origin is
 the floor between ankles with footwear attached. Arms hang slightly outward.
 Bone heads below are in **model space**; s = +1 for L and -1 for R.
@@ -36,6 +36,7 @@ Armature
 | average | 0 | 1.682 | bob | polo and trousers |
 | stocky | .024 | 1.694 | cap | box tee and cargo shorts |
 | heavy | .034 | 1.682 | bun | loose shirt and pants |
+| student | 0 | 1.682 | ponytail | ribbon blouse and tailored shorts |
 
 Only slim adds `.050 * clamp((y - .950)/.360, 0, 1)` to each listed Y.
 Terminal tails: head `(0,1.640,.012)`, hands `(s*(.263+d),.694,.072)`,
@@ -49,13 +50,29 @@ rest, keeping shins and feet at their bind world orientation. Ankles land near
 ## Palette and instancing
 
 One glTF mesh per person, named after its file stem, one skin, 17 joints, no
-clips. Linear blend skinning uses up to two nonzero weights per vertex. Five
-primitives in order: `mat_skin`, `mat_top`, `mat_bottom`, `mat_hair`, `mat_accent`.
-Three.js GLTFLoader may expose **five SkinnedMesh children**. Clone the entire
-scene with SkeletonUtils.clone and share geometry. Clone or cache the first four
-materials by seed color before setting `.color.set(hex)`. Keep vertex colors on:
-`COLOR_0` multiplies the tint for shadow seams. Keep `mat_accent` white for cap,
-watch, studs and trims. Hair is baked. All surfaces are matte (roughness .85).
+clips. Linear blend skinning uses up to two nonzero weights per vertex.
+Each body is one primitive with one `mat_commuter` MeshStandardMaterial
+(roughness .85, metallic 0): one draw per color pass, excluding props.
+`UVMap` (`TEXCOORD_0`) is constant across each triangle. It samples one pixel
+of an embedded 5×1 sRGB RGBA8 PNG with nearest filtering and no mipmaps.
+
+| Slot | Region | UV |
+|---:|---|---|
+| 0 | skin | (.1, .5) |
+| 1 | top | (.3, .5) |
+| 2 | bottom | (.5, .5) |
+| 3 | hair | (.7, .5) |
+| 4 | accent | (.9, .5) |
+
+Clone the whole scene with SkeletonUtils.clone. Share geometry. For each seed,
+cache a material with a 20-byte `THREE.DataTexture` as `.map`: four sRGB byte
+triples in the order above and white for accent, each followed by alpha 255.
+Set `colorSpace = THREE.SRGBColorSpace`, minFilter and magFilter to
+`THREE.NearestFilter`, `generateMipmaps = false` and `needsUpdate = true`.
+Leave `.color` white and `vertexColors` enabled. Linear `COLOR_0` multiplies
+these samples to shade seams and retain fixed cap, ribbon, piping and jewelry
+colors. Hair geometry is baked. Dispose palette maps with their owning cache;
+disposing the material alone does not free its map.
 
 ## Prop sockets
 
@@ -84,7 +101,7 @@ specified. These are starting placements for Stage 2 pose fitting.
 
 All footwear is a single right shoe; set scale.x = -1 on the left copy. The
 sole sits .080 below the pivot. For the lanyard, use Z scale and offset Z
-multiplied by .90 / 1 / 1.12 / 1.30 in build order, and add .02222 to offset
+multiplied by .90 / 1 / 1.12 / 1.30 / 1.00 in build order, and add .02222 to offset
 Y for slim. For a standing sling use spine, `(.060,.096,.239)`, `(0,12,-12)`.
 Props are rigid: adjust hand orientation for phone reading and avoid assigning
 two objects to the same grip.
@@ -96,16 +113,17 @@ including normal splits. KB = 1,000 bytes. One mesh means one glTF mesh.
 
 | Stem | Tris | Verts | Meshes | Materials | Bones | KB |
 |---|---:|---:|---:|---:|---:|---:|
-| commuter_slim | 2236 | 4208 | 1 | 5 | 17 | 243.056 |
-| commuter_average | 2268 | 4264 | 1 | 5 | 17 | 246.024 |
-| commuter_stocky | 2416 | 4508 | 1 | 5 | 17 | 259.520 |
-| commuter_heavy | 2112 | 3968 | 1 | 5 | 17 | 229.808 |
+| commuter_slim | 2236 | 4208 | 1 | 1 | 17 | 272.184 |
+| commuter_average | 2268 | 4264 | 1 | 1 | 17 | 275.608 |
+| commuter_stocky | 2416 | 4508 | 1 | 1 | 17 | 291.056 |
+| commuter_heavy | 2112 | 3968 | 1 | 1 | 17 | 257.012 |
+| commuter_student | 2474 | 4644 | 1 | 1 | 17 | 299.644 |
 | footwear_tsinelas | 921 | 1825 | 1 | 1 | 0 | 72.420 |
 | footwear_slides | 532 | 1068 | 1 | 1 | 0 | 42.828 |
 | footwear_clogs | 1084 | 2204 | 1 | 1 | 0 | 87.036 |
 | footwear_sneakers | 876 | 2100 | 1 | 1 | 0 | 82.048 |
 | footwear_black_shoes | 892 | 2100 | 1 | 1 | 0 | 82.152 |
-| prop_sling_bag | 1412 | 2892 | 1 | 1 | 0 | 113.768 |
+| prop_sling_bag | 1112 | 2356 | 1 | 1 | 0 | 92.672 |
 | prop_bpo_lanyard | 1434 | 2524 | 1 | 1 | 0 | 100.656 |
 | prop_phone | 976 | 1632 | 1 | 1 | 0 | 65.788 |
 | prop_tote_bag | 932 | 1816 | 1 | 1 | 0 | 72.152 |

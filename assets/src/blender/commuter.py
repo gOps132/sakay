@@ -2,6 +2,9 @@ import bpy as b, bmesh, math, sys
 from math import sin, cos, pi, radians
 from mathutils import Vector
 from pathlib import Path
+import struct
+import tempfile
+import zlib
 
 shape = sys.argv[-1]
 # torso width, depth, arm spread (mm), complexion and default clothing palette
@@ -10,6 +13,7 @@ width, depth, spread, tone, shirt, pants, locks = {
     "average": (1, 1, 0, "d39568", "318980", "293551", "38222a"),
     "stocky": (1.13, 1.12, 24, "975333", "e2a337", "425960", "241c2a"),
     "heavy": (1.18, 1.30, 34, "af6442", "9e4043", "283352", "291b24"),
+    "student": (1, 1, 0, "bd805c", "fff3da", "263955", "301e26"),
 }[shape]
 b.ops.wm.read_factory_settings(use_empty=True)
 scene = b.context.scene
@@ -196,6 +200,41 @@ if shape == "average":
             53,
             10,
         )
+if shape == "student":
+    # Folded collar, two ribbon tails and a piped breast pocket.
+    for side in (-1, 1):
+        strap(
+            shade,
+            T,
+            [(side * 52, 53, 1400), (side * 70, 99, 1359), (side * 42, 125, 1310)],
+            48,
+            11,
+        )
+        strap(
+            "963042",
+            T,
+            [(side * 4, 119, 1342), (side * 14, 131, 1296), (side * 30, 134, 1232)],
+            22,
+            6,
+        )
+        panel("963042", T, side * 26, 125, 1340, 49, 29, 12, 4, side * 18)
+    panel(gold, T, 0, 134, 1339, 17, 17, 8, 3)
+    panel(tee, T, 89, 108, 1220, 67, 72, 19, 8)
+    panel(ink, T, 89, 118, 1251, 70, 7, 4)
+    panel(gold, T, 89, 119, 1237, 9, 9, 3)
+    loft(
+        hair,
+        H,
+        [
+            (1375, 25, -176, 17, 15),
+            (1442, 18, -155, 38, 36),
+            (1530, 5, -139, 46, 42),
+            (1604, 0, -106, 33, 36),
+            (1631, 0, -95, 18, 24),
+        ],
+        9,
+    )
+    loft("963042", H, [(1572, 0, -123, 43, 42), (1590, 0, -115, 42, 40)], 9)
 if shape == "heavy":
     loft(
         hair,
@@ -489,21 +528,47 @@ b.ops.object.mode_set(mode="OBJECT")
 mesh = b.data.meshes.new("commuter_" + shape)
 mesh.from_pydata(V, [], F)
 mesh.update()
-for key, h in zip(
-    ["skin", "top", "bottom", "hair", "accent"], [tone, shirt, pants, locks, "ffffff"]
-):
-    mat = b.data.materials.new("mat_" + key)
-    mat.use_nodes = True
-    tree = mat.node_tree
-    bs = tree.nodes.get("Principled BSDF")
-    bs.inputs["Roughness"].default_value = 0.85
-    bs.inputs["Base Color"].default_value = rgb(h)
-    mesh.materials.append(mat)
-for f, color in zip(mesh.polygons, C):
-    f.material_index = regions.get(color, 4)
+
+
+# Pack an unfiltered sRGB scanline directly to preserve exact bytes and avoid
+# color management, temporary files and timestamps in the generated PNG.
+def chunk(tag, payload):
+    return (
+        struct.pack(">I", len(payload))
+        + tag
+        + payload
+        + struct.pack(">I", zlib.crc32(tag + payload))
+    )
+
+
+rgba = b"".join(bytes.fromhex(h + "ff") for h in (tone, shirt, pants, locks, "ffffff"))
+png = (
+    b"\x89PNG\r\n\x1a\n"
+    + chunk(b"IHDR", struct.pack(">IIBBBBB", 5, 1, 8, 6, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress(b"\0" + rgba))
+    + chunk(b"IEND", b"")
+)
+with tempfile.TemporaryDirectory() as directory:
+    palette_path = Path(directory) / f"palette_{shape}.png"
+    palette_path.write_bytes(png)
+    image = b.data.images.load(str(palette_path))
+    image.pack()
+mat = b.data.materials.new("mat_commuter")
+mat.use_nodes = True
+tree = mat.node_tree
+bs = tree.nodes.get("Principled BSDF")
+bs.inputs["Roughness"].default_value = 0.85
+texture = tree.nodes.new("ShaderNodeTexImage")
+texture.image = image
+texture.interpolation = "Closest"
+tree.links.new(texture.outputs["Color"], bs.inputs["Base Color"])
+mesh.materials.append(mat)
+mesh.uv_layers.new(name="UVMap")
 attr = mesh.color_attributes.new(name="Palette", type="FLOAT_COLOR", domain="CORNER")
+uv = mesh.uv_layers.active.data
 for f, color in zip(mesh.polygons, C):
     for i in f.loop_indices:
+        uv[i].uv = ((regions.get(color, 4) + 0.5) / 5, 0.5)
         attr.data[i].color = rgb(
             "ceafaa" if color == shade else "ffffff" if color in regions else color
         )

@@ -7,7 +7,7 @@ from mathutils import Matrix, Vector
 
 root = Path("public/assets").resolve()
 out = Path("bakeoff/stage1_previews").resolve()
-shapes = "slim average stocky heavy".split()
+shapes = "slim average stocky heavy student".split()
 shoes = "tsinelas slides clogs sneakers black_shoes".split()
 extras = "sling_bag bpo_lanyard phone tote_bag umbrella sunglasses".split()
 people = [root / "npc" / f"commuter_{s}.glb" for s in shapes]
@@ -25,11 +25,7 @@ def check(file):
     npc = file in people
     assert g["asset"]["version"] == "2.0" and len(g["meshes"]) == 1
     materials = [m["name"] for m in g["materials"]]
-    assert materials == (
-        ["mat_skin", "mat_top", "mat_bottom", "mat_hair", "mat_accent"]
-        if npc
-        else ["mat_prop"]
-    )
+    assert materials == (["mat_commuter"] if npc else ["mat_prop"])
     joints = [
         g["nodes"][i]["name"] for skin in g.get("skins", []) for i in skin["joints"]
     ]
@@ -41,16 +37,24 @@ def check(file):
         a = p["attributes"]
         assert p.get("mode", 4) == 4 and {"NORMAL", "COLOR_0"} <= a.keys()
         if npc:
-            assert {"WEIGHTS_0", "JOINTS_0"} <= a.keys()
+            assert {"WEIGHTS_0", "JOINTS_0", "TEXCOORD_0"} <= a.keys()
+            pbr = g["materials"][p["material"]]["pbrMetallicRoughness"]
+            texture = g["textures"][pbr["baseColorTexture"]["index"]]
+            sampler = g["samplers"][texture["sampler"]]
+            assert sampler["minFilter"] == sampler["magFilter"] == 9728, sampler
+            image = g["images"][texture["source"]]
+            assert image["mimeType"] == "image/png" and "bufferView" in image
+            view = g["bufferViews"][image["bufferView"]]
+            offset = 28 + size + view.get("byteOffset", 0)
+            assert struct.unpack_from(">IIBB", data, offset + 16) == (5, 1, 8, 6)
         verts += g["accessors"][a["POSITION"]]["count"]
         tris += g["accessors"][p["indices"]]["count"] // 3
     print(
         f"| {file.stem} | {tris} | {verts} | 1 | {len(materials)} | {len(joints)} | {total / 1000:.3f} |",
         flush=True,
     )
-    assert 0 < tris <= (3000 if npc else 1400 if file.stem == "prop_phone" else 1600), (
-        file
-    )
+    limit = {"prop_phone": 1400, "prop_sling_bag": 1500}.get(file.stem, 1600)
+    assert 0 < tris <= (2600 if npc else limit), file
 
 
 def load(file):
@@ -62,6 +66,15 @@ def load(file):
 
 
 def seated(mesh, rig):
+    uv = mesh.data.uv_layers.active.data
+    centers = set()
+    for face in mesh.data.polygons:
+        coords = {
+            (round(uv[i].uv.x, 6), round(uv[i].uv.y, 6)) for i in face.loop_indices
+        }
+        assert len(coords) == 1
+        centers.update(coords)
+    assert centers == {(0.1, 0.5), (0.3, 0.5), (0.5, 0.5), (0.7, 0.5), (0.9, 0.5)}
     bones = rig.pose.bones
 
     def pose(name, degrees):
@@ -110,7 +123,7 @@ for i, file in enumerate(people):
             seated(mesh, rig)
         rig.rotation_mode = "XYZ"
         rig.rotation_euler.z = math.radians(50 if sitting else 24)
-        rig.location = ((i - 1.5) * 0.91, 0, 0 if sitting else 1.74)
+        rig.location = ((i - 2) * 0.79 - 0.08, 0, 0 if sitting else 1.74)
 
 
 def studio(name, scale, center):
@@ -154,11 +167,11 @@ if "--previews" in sys.argv:
     for z in [0.39, 1.68]:
         b.ops.mesh.primitive_cube_add(size=1, location=(0, 0, z))
         bench = b.context.object
-        bench.dimensions = (3.8, 0.37, 0.11)
+        bench.dimensions = (4.06, 0.37, 0.11)
         material = b.data.materials.new("bench")
         material.diffuse_color = (0.045, 0.12, 0.135, 1)
         bench.data.materials.append(material)
-    studio("commuters", 3.98, (0, 0, 1.69))
+    studio("commuters", 4.21, (0, 0, 1.69))
     b.ops.wm.read_factory_settings(use_empty=True)
     for i, file in enumerate(props):
         mesh, _ = load(file)

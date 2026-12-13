@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,7 +26,19 @@ try {
     if (failed) throw failed.reason;
   }
   await bake('props', scratch);
-  for (const shape of ['slim', 'average', 'stocky', 'heavy']) await bake('commuter', shape);
+  for (const shape of ['slim', 'average', 'stocky', 'heavy', 'student']) {
+    await bake('commuter', shape);
+    // Blender's Closest uses NEAREST_MIPMAP_NEAREST. A mip would blend
+    // unrelated palette regions. Both GL constants occupy four ASCII bytes.
+    const path = join(root, `public/assets/npc/commuter_${shape}.glb`);
+    const glb = await readFile(path);
+    const json = glb.subarray(20, 20 + glb.readUInt32LE(12));
+    const sampler = json.indexOf('"minFilter":9984');
+    if (sampler >= 0) {
+      json.write('"minFilter":9728', sampler);
+      await writeFile(path, glb);
+    }
+  }
   await bake('verify', ...(process.argv.includes('--previews') ? ['--previews'] : []));
 } catch (error) {
   console.error(error.stdout?.slice(-2000), error.stderr?.slice(-1000));

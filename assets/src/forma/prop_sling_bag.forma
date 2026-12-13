@@ -78,70 +78,39 @@ wing_r = box(26 * mm, 18 * mm, 44 * mm)
   | mat("BagPocket", color=(0.147, 0.494, 0.427), metallic=0.0, roughness=0.88)
   | group("sling_bag/wings")
 
-# 5. Top webbing grab handle
-grab_prof = [(-7 * mm, -2.2 * mm), (7 * mm, -2.2 * mm), (7 * mm, 2.2 * mm), (-7 * mm, 2.2 * mm)]
-grab_path = bezier([
-  (-42 * mm, 12 * mm, 62 * mm),
-  (-34 * mm, 14 * mm, 88 * mm),
-  ( 34 * mm, 14 * mm, 88 * mm),
-  ( 42 * mm, 12 * mm, 62 * mm)
-], segs=20)
-grab_handle = sweep(grab_prof, grab_path)
-  | mat("WebbingStrap", color=(0.049, 0.09, 0.14), metallic=0.0, roughness=0.85)
-  | group("sling_bag/strap")
-
-# 6. Contoured Crossbody Webbing Strap — split into Left arc + Right arc meeting cleanly AT the buckle/adjuster!
-# Exact midpoint of strap arch: top center is (0, 86*mm, 148*mm); buckle sits directly on the left-front strap at (-126*mm, 42*mm, 98*mm)!
-strap_prof = [(-15 * mm, -2.8 * mm), (15 * mm, -2.8 * mm), (15 * mm, 2.8 * mm), (-15 * mm, 2.8 * mm)]
-
-# Left lower strap segment: wing_l -> buckle center (-126, 42, 98)
-strap_left_low = sweep(strap_prof, bezier([
+# The loose webbing follows the back of the rim and dips behind the zipper.
+strap_prof = [(-11 * mm, -2.8 * mm), (11 * mm, -2.8 * mm), (11 * mm, 2.8 * mm), (-11 * mm, 2.8 * mm)]
+strap_drape = sweep(strap_prof, bezier([
   (-118 * mm, 8 * mm, 20 * mm),
-  (-142 * mm, 22 * mm, 58 * mm),
-  (-126 * mm, 42 * mm, 98 * mm)
-], segs=16))
-  | mat("WebbingStrap", color=(0.049, 0.09, 0.14), metallic=0.0, roughness=0.85)
-  | group("sling_bag/strap")
-
-# Upper arch strap: buckle center (-126, 42, 98) -> over shoulder arch -> right adjuster (126, 42, 98)
-strap_arch = sweep(strap_prof, bezier([
-  (-126 * mm, 42 * mm, 98 * mm),
-  (-86 * mm, 84 * mm, 152 * mm),
-  ( 86 * mm, 84 * mm, 152 * mm),
-  (126 * mm, 42 * mm, 98 * mm)
-], segs=20))
-  | mat("WebbingStrap", color=(0.049, 0.09, 0.14), metallic=0.0, roughness=0.85)
-  | group("sling_bag/strap")
-
-# Right lower strap segment: right adjuster (126, 42, 98) -> wing_r
-strap_right_low = sweep(strap_prof, bezier([
-  (126 * mm, 42 * mm, 98 * mm),
-  (142 * mm, 22 * mm, 58 * mm),
+  (-134 * mm, 16 * mm, 80 * mm),
+  (-70 * mm, 31 * mm, 73 * mm),
+  (  0 * mm, 48 * mm, 23 * mm),
+  ( 72 * mm, 40 * mm, 66 * mm),
+  (134 * mm, 25 * mm, 78 * mm),
   (118 * mm, 8 * mm, 20 * mm)
-], segs=16))
+], segs=36))
   | mat("WebbingStrap", color=(0.049, 0.09, 0.14), metallic=0.0, roughness=0.85)
   | group("sling_bag/strap")
 
-# 7. Side-Release Buckle Hardware mounted DIRECTLY ON the strap at (-126, 42, 98) — zero floating gap!
+# Buckle and adjuster sit on the two side folds.
 buckle_body = box(38 * mm, 14 * mm, 44 * mm)
   | bevel("all", 2.4 * mm, segs=2)
-  | rot(-32, 24, 28)
-  | move(-126 * mm, 42 * mm, 98 * mm)
+  | rot(-12, 21, 16)
+  | move(-116 * mm, 18 * mm, 46 * mm)
   | mat("ZipperTrim", color=(0.14, 0.16, 0.18), metallic=0.15, roughness=0.48)
   | group("sling_bag/hardware")
 
 buckle_clasp = box(43 * mm, 9.5 * mm, 14 * mm)
   | bevel("all", 1.8 * mm, segs=2)
-  | rot(-32, 24, 28)
-  | move(-126 * mm, 42 * mm, 98 * mm)
+  | rot(-12, 21, 16)
+  | move(-116 * mm, 18 * mm, 46 * mm)
   | mat("BrassHardware", color=(0.81, 0.62, 0.32), metallic=0.82, roughness=0.34)
   | group("sling_bag/hardware")
 
-# Brushed brass strap tri-glide adjuster seated DIRECTLY ON the right strap at (126, 42, 98)!
 tri_glide = box(38 * mm, 11 * mm, 24 * mm)
   | bevel("all", 1.8 * mm, segs=2)
-  | rot(-32, -24, -28)
-  | move(126 * mm, 42 * mm, 98 * mm)
+  | rot(-12, -21, -16)
+  | move(116 * mm, 18 * mm, 46 * mm)
   | mat("BrassHardware", color=(0.81, 0.62, 0.32), metallic=0.82, roughness=0.34)
   | group("sling_bag/hardware")
 
