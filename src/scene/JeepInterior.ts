@@ -19,6 +19,7 @@ import {
 import { Strap, buildGrabHandles, coupleStraps, type HandleBuild } from './interior/GrabHandles';
 import { PartBatch } from './interior/Parts';
 import { createFilmMaterial, createRainGlassMaterial, type FilmUniforms, type RainUniforms } from '../shaders/windows';
+import { paintSurfaces } from '../shaders/surfacePaint';
 import { CABIN } from './layout';
 import { box, canvasTexture, createRimMaterial } from './materials';
 
@@ -79,6 +80,8 @@ export class JeepInterior {
     this.signMaterial = buildSignboard(this.group, kit);
     buildCardReader(this.group, kit);
     buildFareBox(this.group, kit);
+    this.group.userData.semanticClass = 'cabin';
+    paintSurfaces(this.group, 'cabin');
   }
 
   dispose(): void {

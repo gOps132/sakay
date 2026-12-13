@@ -260,6 +260,7 @@ export class Figure {
         if ((object as THREE.SkinnedMesh).isSkinnedMesh) mesh = object as THREE.SkinnedMesh;
       });
       mesh.material = this.palette.material;
+      mesh.userData.semanticClass = 'commuter';
       mesh.boundingSphere = BOUNDS;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -271,6 +272,7 @@ export class Figure {
       const socket = new THREE.Group();
       const hang = new THREE.Group();
       const mesh = new THREE.Mesh(geometry, assets.propMaterial());
+      mesh.userData.semanticClass = 'prop';
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       socket.add(hang);

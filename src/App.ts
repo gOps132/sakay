@@ -70,7 +70,7 @@ export class App implements EngineClient {
     this.streetView = { frustum: new THREE.Frustum(), sunDir: this.atmosphere.sunDir };
     this.view = new SeatedCamera(this.engine.renderer.domElement);
     this.scene.add(this.interior.group, this.passengers.group, this.city.group);
-    this.post = new PostFX(this.engine.renderer, this.scene, this.view.camera);
+    this.post = new PostFX(this.engine.renderer, this.scene, this.view.camera, assets.clothUniforms);
     this.post.setPainterly({ strength: Number(new URLSearchParams(location.search).get('painterly')) });
     // Totals across every pass of a frame, not just the last one.
     this.engine.renderer.info.autoReset = false;

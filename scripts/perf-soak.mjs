@@ -8,6 +8,7 @@
  * Exits non-zero if any gate fails.
  *
  *   npm run perf:soak                      full run
+ *   npm run perf:soak -- --painterly 1     the same gates with the paint on
  *   npm run perf:soak -- --minutes 5       shorter soak (does not satisfy the 60 min gate)
  *   npm run perf:soak -- --report out.md   also write the report to a file
  *
@@ -24,6 +25,8 @@ const argument = (name) => {
 };
 const MINUTES = Number(argument('minutes') ?? 60);
 const REPORT = argument('report');
+/** `--painterly 1` runs every check with the paint on. */
+const PAINTERLY = argument('painterly');
 /** Simulated seconds per drawn frame during the soak. */
 const TICK = 0.1;
 const MEASURE_MS = 5000;
@@ -63,8 +66,14 @@ async function board(browser, url, width, height, dpr) {
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: dpr });
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
-  await page.goto(url);
+  const ride = new URL(url);
+  if (PAINTERLY !== undefined) ride.searchParams.set('painterly', PAINTERLY);
+  await page.goto(ride.href);
   await page.waitForFunction(() => window.__sakay);
+  if (PAINTERLY !== undefined) {
+    const strength = await page.evaluate(() => window.__sakay.painterly.strength);
+    if (strength !== Number(PAINTERLY)) throw new Error(`Painterly is ${strength}, wanted ${PAINTERLY}`);
+  }
   return page;
 }
 
@@ -428,7 +437,7 @@ try {
   browser = await launch();
   say('# sakay perf soak');
   say();
-  say(`Chrome ${browser.version()}, ${new Date().toISOString()}`);
+  say(`Chrome ${browser.version()}, ${new Date().toISOString()}, painterly ${PAINTERLY ?? 'off'}`);
   // Headroom and leaks are judged at 60 fps; the 24 fps default has its own check.
   await soak(browser, `${url}?fps=60`);
   await frameRates(browser, `${url}?fps=60`);

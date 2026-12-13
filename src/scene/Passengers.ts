@@ -69,6 +69,7 @@ export class Passengers {
     private readonly assets: AssetLibrary,
     seed: number,
   ) {
+    this.group.userData.semanticClass = 'commuter';
     this.rng = mulberry32(seed);
     for (const z of KERB_SEATS_Z) this.seats.push({ side: 1, z, taken: false });
     for (const z of OWN_SEATS_Z) this.seats.push({ side: -1, z, taken: false });

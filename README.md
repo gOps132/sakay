@@ -34,6 +34,9 @@ The Lab's **Astigmatism** dial streaks bright lights the way an astigmatic eye s
 Experimental **Painterly** is off by default. Try `?painterly=1` for full paint or
 `?painterly=0.85` for a lighter mix. In the Lab, **Brush** moves from fine to bold
 and **Impasto** controls the light on paint ridges. All three sliders run from 0 to 1.
+The paint has two layers: dabs anchored to the 3D surfaces, so they move with riders and
+buildings, and a brush filter at CSS resolution that reads a normal, depth and class
+buffer so strokes follow each form and stop at its edges. Neither costs a pass at 0.
 In development, inspect `window.__sakay.painterly` or call
 `window.__sakay.setPainterly({ strength: 1, brush: 0.5, impasto: 0.55 })`.
 
@@ -99,8 +102,9 @@ src/
   engine/                Engine (fixed timestep), Spring, JeepPhysics (ride state machine)
   route/Route42E         the baked loop: poses, curvature, landmarks
   scene/                 JeepInterior + interior/ (grab handles, cabin fixtures), AssetLibrary, Figure + Passengers, CityStreamer + city/,
-                         StreetLife (traffic, pedestrians), Atmosphere, PostFX, HalfResPass
-  shaders/               halation, scatter, streaks, analog finish, window film, sky, dust
+                         StreetLife (traffic, pedestrians), Atmosphere, PostFX, HalfResPass, SemanticPass, PaintPass
+  shaders/               halation, scatter, streaks, analog finish, window film, sky, dust,
+                         painterly filter, surface paint
   camera/SeatedCamera    seated point of view
   audio/                 SoundEngine (ambience, effects, user tracks), LofiSynth
   ui/                    Hud (controls, Atmosphere Lab), MiniMap, PerfHud

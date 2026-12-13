@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applySurfacePaint } from '../../shaders/surfacePaint';
 import { canvasTexture } from '../materials';
 
 /** Night/dusk brightness of every lit window, shared by all facades. */
@@ -86,7 +87,7 @@ export function facadeMaterial(style: FacadeStyle): THREE.MeshStandardMaterial {
       );
   };
   material.customProgramCacheKey = () => `sakay-facade-${style}`;
-  return material;
+  return applySurfacePaint(material, 'city');
 }
 
 const SIGN_TEXT: [string, string, string][] = [

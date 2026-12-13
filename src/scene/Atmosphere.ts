@@ -185,6 +185,8 @@ export class Atmosphere {
     this.sky.frustumCulled = false;
 
     this.dust = createDust();
+    // Neither belongs in the semantic G-buffer: behind them is class 0 at full depth.
+    this.sky.userData.semanticClass = this.dust.userData.semanticClass = 'skip';
 
     scene.add(this.sun, this.sun.target, this.hemi, this.fill, this.sky, this.dust);
     this.apply(0, 0);

@@ -8,17 +8,26 @@ export interface PainterlySettings {
 
 export const PAINT_DEFAULTS: Readonly<PainterlySettings> = { strength: 0, brush: 0.5, impasto: 0.55 };
 
-/** Display-space broken colour. One Sobel neighbourhood shared by three layers. */
+/**
+ * Display-space brush filter at CSS resolution, steered by the semantic G-buffer: strokes run
+ * across the slope of each surface, are sized by what is being painted, and never cross a
+ * depth or class boundary.
+ */
 export const PainterlyShader = {
   name: 'PainterlyShader',
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
+    /** RG view normal, B linear depth, A class; see `SemanticPass`. */
+    tSemantic: { value: null as THREE.Texture | null },
+    uSemanticTexelSize: { value: new THREE.Vector2(1, 1) },
     uResolution: { value: new THREE.Vector2(1, 1) },
     uLook: { value: new THREE.Vector2() },
     uBeat: { value: 0 },
     uStrength: { value: PAINT_DEFAULTS.strength },
     uBrush: { value: PAINT_DEFAULTS.brush },
     uImpasto: { value: PAINT_DEFAULTS.impasto },
+    /** G-buffer inspection: 1 normals, 2 depth, 3 classes. */
+    uDebug: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -29,99 +38,117 @@ export const PainterlyShader = {
   `,
   fragmentShader: /* glsl */ `
     varying vec2 vUv;
-    uniform sampler2D tDiffuse;
-    uniform vec2 uResolution, uLook;
+    uniform sampler2D tDiffuse, tSemantic;
+    uniform vec2 uSemanticTexelSize, uResolution, uLook;
     uniform float uStrength, uBrush, uImpasto, uBeat;
+    uniform int uDebug;
 
-    vec3 seed(vec2 cell) {
-      vec3 p = fract(cell.xyx * vec3(.1031, .1030, .0973));
-      p += dot(p, p.yxz + 33.33);
-      return fract((p.xxy + p.yxx) * p.zyx);
-    }
-    vec3 hsv(vec3 c) {
-      vec4 k = vec4(0., -1./3., 2./3., -1.);
-      vec4 p = c.g < c.b ? vec4(c.bg, k.wz) : vec4(c.gb, k.xy);
-      vec4 q = c.r < p.x ? vec4(p.xyw, c.r) : vec4(c.r, p.yzx);
-      float d = q.x - min(q.w, q.y);
-      return vec3(abs(q.z + (q.w - q.y) / (6. * d + 1e-6)), d / (q.x + 1e-6), q.x);
-    }
-    vec3 rgb(vec3 c) {
-      vec3 ramp = abs(fract(c.x + vec3(0., 2./3., 1./3.)) * 6. - 3.);
-      return c.z * mix(vec3(1.), clamp(ramp - 1., 0., 1.), c.y);
-    }
-    float lum(vec2 offset) {
-      return dot(texture2D(tDiffuse, vUv + offset / uResolution).rgb, vec3(.299,.587,.114));
-    }
-    vec2 sobel(float r) {
-      float a = lum(vec2(-r,r)), b = lum(vec2(r,r));
-      float c = lum(vec2(-r,-r)), d = lum(vec2(r,-r));
-      return .25 * vec2(b+d-a-c + 2.*(lum(vec2(r,0))-lum(vec2(-r,0))),
-                        a+b-c-d + 2.*(lum(vec2(0,r))-lum(vec2(0,-r))));
+    const vec3 LUMA = vec3(0.299, 0.587, 0.114);
+
+    bool isClass(float id, float value) { return abs(id - value) < 0.1; }
+
+    // Broad sky, chunky city, medium cabin and cloth, crisp skin.
+    float brushScale(float id) {
+      if (id < 0.1) return 2.2;
+      if (isClass(id, 0.2)) return 1.5;
+      if (isClass(id, 0.4)) return 1.0;
+      if (isClass(id, 0.6)) return 0.8;
+      if (isClass(id, 0.8)) return 0.35;
+      return 0.65;
     }
 
-    // Four surrounding lattice points. Even at maximum jitter the capsule
-    // fades before a point falls out of the neighbourhood.
-    vec3 layer(vec3 base, vec3 source, vec2 pos, vec2 flow, float edge,
-               float size, float opacity, inout float height) {
-      vec2 grid = pos / size;
-      vec3 pigment = vec3(0.);
-      float coverage = 0., relief = 0.;
-      for (int i = 0; i < 4; ++i) {
-        vec2 cell = floor(grid) + vec2(i % 2, i / 2);
-        vec3 rnd = seed(cell);
-        vec2 delta = grid - cell - .26 * (rnd.xy - .5);
-        vec2 axis = normalize(flow + vec2(-flow.y,flow.x) * (rnd.z-.5) * (1.35-edge));
-        vec2 p = vec2(dot(delta,axis), dot(delta,vec2(-axis.y,axis.x)));
-        float bristle = sin(3.6 * size * p.y + 2. * p.x + rnd.y * 23.);
-        float tooth = sin(31. * p.x + rnd.x * 17.) * sin(17. * p.y + uBeat);
-        float sdf = length(vec2(max(abs(p.x)-.46,0.), p.y)) - .28
-                  + .032 * bristle + .04 * tooth;
-        float mask = 1. - smoothstep(-.11,.085,sdf);
-        vec3 sampleRgb = texture2D(tDiffuse, vUv - delta * size / uResolution).rgb;
-        vec3 diff = sampleRgb - source;
-        mask *= 1. - smoothstep(.025,.32,dot(diff,diff));
-        vec3 paint = hsv(sampleRgb);
-        float tint = rnd.z - .5;
-        paint.x += .046*tint;
-        paint.y = clamp(paint.y + .095*(rnd.x-.5),0.,1.);
-        vec3 light = mix(vec3(.31,.29,.65), vec3(1.,.79,.38), smoothstep(.23,.87,paint.z));
-        pigment += mask * (mix(rgb(paint), light, .055 + .06*tint) + .08*(rnd.y-.5));
-        relief += mask * (.45 + .16*bristle + .52*(1.-smoothstep(0.,.10,abs(sdf+.075))));
-        coverage += mask;
+    float hash(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
+    float noise(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.0), f.x), f.y);
+    }
+
+    vec3 debugView(vec4 g) {
+      if (uDebug == 1) {
+        vec2 n = g.rg * 2.0 - 1.0;
+        return vec3(g.rg, 0.5 + 0.5 * sqrt(max(0.0, 1.0 - dot(n, n))));
       }
-      float amount = opacity * min(coverage,1.);
-      float norm = 1. / max(coverage,.001);
-      height = mix(height,relief * norm,amount);
-      return mix(base,pigment * norm,amount);
+      if (uDebug == 2) return vec3(sqrt(g.b));
+      if (g.a < 0.1) return vec3(0.55, 0.75, 1.0);      // sky
+      if (isClass(g.a, 0.2)) return vec3(0.45, 0.45, 0.45); // city
+      if (isClass(g.a, 0.4)) return vec3(0.15, 0.45, 0.25); // cabin
+      if (isClass(g.a, 0.6)) return vec3(0.95, 0.55, 0.10); // cloth and props
+      if (isClass(g.a, 0.8)) return vec3(1.0, 0.25, 0.55);  // skin
+      return vec3(0.45, 0.15, 0.85);                        // hair
     }
 
     void main() {
-      vec3 source = texture2D(tDiffuse,vUv).rgb;
-      vec3 tone = hsv(source);
-      float skin = (1.-smoothstep(.035,.085,abs(tone.x-.064)))
-                 * smoothstep(.14,.34,tone.y) * (1.-smoothstep(.90,1.,tone.z));
-      float size = mix(5.,16.,uBrush);
-      vec2 g = sobel(size * .21);
-      float edge = smoothstep(.012,.125,length(g));
-      vec2 tangent = vec2(-g.y,g.x);
-      // Choose the undirected tangent closest to the wash direction.
-      vec2 pos = vUv * uResolution - uLook * uResolution.y * .76;
-      vec2 wash = vec2(1., .38*sin(pos.x*.023 + pos.y*.012));
-      if (dot(tangent,wash) < 0.) tangent = -tangent;
-      vec2 flow = normalize(mix(wash,tangent / max(.001,length(g)),edge));
-      float detail = max(edge,.58*skin);
-      // Keep lattice scales fixed; change their relative weights instead
-      // of making the grid swim as silhouettes pass beneath it.
-      float h = 0.;
-      vec3 col = layer(source,source,pos,flow,edge,size*2.12,.87*(1.-detail),h);
-      col = layer(col,source,pos+37.,flow,edge,size,.95-.64*detail,h);
-      col = layer(col,source,pos-19.,flow,edge,size*.48,.32+.54*detail,h);
-      col = mix(col,source,.46*detail);
-      vec2 thread = sin(gl_FragCoord.xy * vec2(2.18,2.42));
-      float weave = thread.x*thread.y + .3*(thread.x+thread.y);
-      float slope = dot(vec2(dFdx(h),dFdy(h)),vec2(-.82,.57));
-      col += .005*weave + uImpasto * clamp(slope,-.45,.45) * vec3(.18,.155,.12);
-      gl_FragColor = vec4(mix(source,clamp(col,0.,1.),uStrength),1.);
+      vec4 g = texture2D(tSemantic, vUv);
+      if (uDebug > 0) {
+        gl_FragColor = vec4(debugView(g), 1.0);
+        return;
+      }
+      vec3 source = texture2D(tDiffuse, vUv).rgb;
+      bool sky = g.a < 0.1;
+      float radius = mix(2.5, 8.0, uBrush) * brushScale(g.a);
+
+      // Sky strokes hang on the view direction, so turning the head carries them along.
+      vec2 wind = vUv * uResolution - uLook * uResolution.y * 0.76;
+      vec2 wash = normalize(vec2(1.0, 0.35 * sin(wind.x * 0.018 + wind.y * 0.011)));
+      vec2 slope = g.rg * 2.0 - 1.0;
+      vec2 contour = vec2(-slope.y, slope.x);
+      if (dot(contour, wash) < 0.0) contour = -contour;
+      float curved = sky ? 0.0 : smoothstep(0.12, 0.5, length(slope));
+      vec2 flow = normalize(mix(wash, contour / max(length(slope), 1e-3), curved));
+      vec2 along = flow * radius / 3.0 * uSemanticTexelSize;
+      vec2 across = vec2(-flow.y, flow.x) * radius * 0.45 * uSemanticTexelSize;
+
+      // Three parallel lanes; the calmest wins, which keeps edges crisp and flattens noise.
+      float depthGate = 0.0012 + g.b * 0.05;
+      vec3 painted = vec3(0.0);
+      float total = 0.0;
+      float light[3];
+      for (int lane = 0; lane < 3; ++lane) {
+        vec3 sum = vec3(0.0);
+        float squares = 0.0, weight = 0.0;
+        for (int i = -3; i <= 3; ++i) {
+          vec2 uv = vUv + along * float(i) + across * float(lane - 1);
+          vec4 s = texture2D(tSemantic, uv);
+          float w = (1.0 - 0.22 * abs(float(i)))
+            * step(abs(s.a - g.a), 0.05)
+            * (1.0 - smoothstep(depthGate, 2.0 * depthGate, abs(s.b - g.b)));
+          vec3 c = texture2D(tDiffuse, uv).rgb;
+          vec3 d = c - source;
+          w *= exp(-dot(d, d) * 9.0);
+          sum += c * w;
+          float l = dot(c, LUMA);
+          squares += l * l * w;
+          weight += w;
+        }
+        // The pixel itself keeps every lane defined, even when a lane falls off the surface.
+        sum += source * 0.05;
+        float l = dot(source, LUMA);
+        squares += l * l * 0.05;
+        weight += 0.05;
+        vec3 mean = sum / weight;
+        light[lane] = dot(mean, LUMA);
+        float variance = max(squares / weight - light[lane] * light[lane], 0.0);
+        float pick = weight / (2e-4 + variance);
+        painted += mean * pick;
+        total += pick;
+      }
+      painted /= total;
+
+      // Ridge catching light between neighbouring lanes.
+      painted += uImpasto * clamp(light[0] - light[2], -0.12, 0.12) * vec3(0.22, 0.19, 0.14);
+      if (sky) {
+        // Bend the lattice itself: rotating it per pixel would fold into moiré far from the origin.
+        vec2 q = vec2(wind.x, wind.y + 9.0 * sin(wind.x * 0.018));
+        float dab = noise(q / vec2(46.0, 11.0) + uBeat * 0.02) - 0.5;
+        float hue = noise(q / vec2(31.0, 17.0) + 19.0) - 0.5;
+        painted += 0.07 * dab + hue * vec3(0.045, -0.005, -0.055);
+      }
+      gl_FragColor = vec4(mix(source, clamp(painted, 0.0, 1.0), uStrength), 1.0);
     }
   `,
 };
