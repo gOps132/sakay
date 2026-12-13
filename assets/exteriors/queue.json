@@ -10,12 +10,16 @@
     "runsPerBatch": 1,
     "sourceDir": "assets/src/forma/exteriors",
     "outputDir": "public/assets/exteriors",
-    "gate": "assets/src/blender/verify.py"
+    "gate": "assets/src/blender/verify.py",
+    "sourcePath": "assets/src/forma/exteriors/<tier>/<id>.forma",
+    "outputPath": "public/assets/exteriors/<tier>/<id>.glb",
+    "buildCommand": "npm run build:assets -- --batch <batch-id> --previews",
+    "previewPath": "bakeoff/stage1_previews/exteriors_<batch-id>_lineup.png"
   },
   "statusValues": ["pending", "in_progress", "done", "blocked"],
   "prerequisites": [
-    { "id": "approve-exterior-glb", "status": "pending", "task": "Approve exterior .glb assets; update AGENTS.md and assets/ASSET_CONTRACT.md" },
-    { "id": "extend-build-and-verify", "status": "pending", "task": "Add exterior Forma eval, Blender consolidation and verify.py checks to the asset build" }
+    { "id": "approve-exterior-glb", "status": "done", "task": "Approve exterior .glb assets; update AGENTS.md and assets/ASSET_CONTRACT.md", "notes": "Owner approved. See AGENTS.md (Procedural assets) and assets/ASSET_CONTRACT.md (42E exterior library)." },
+    { "id": "extend-build-and-verify", "status": "done", "task": "Add exterior Forma eval, Blender consolidation and verify.py checks to the asset build", "notes": "scripts/build-assets.mjs, assets/src/blender/exteriors.py, assets/src/blender/verify.py." }
   ],
   "uvPaletteSlots": [
     { "slot": 0, "name": "wall", "uv": [0.1, 0.5] },
@@ -26,6 +30,9 @@
   ],
   "conventions": {
     "units": "metres, in runtime glTF axes",
+    "formaAxes": "Forma is Z-up: w along X, d along Y, h along Z; the road-facing front is -Y; ground is z = 0",
+    "materials": "every part needs mat(\"<slot>\", color=(r, g, b)) with slot wall, trim, roof, glass or signage; repeat a slot name for more shades",
+    "tolerance": "w, d, h and the footprint centre within max(0.1 m, 5%); lowest point within 0.05 m of the ground",
     "axes": "+Y up, +Z is the road-facing front; w is along X, d along Z, h along Y",
     "origin": "centre of the footprint at ground level",
     "bounds": "w, d, h are the outer bounding box, including overhangs, steps and gates",
@@ -56,6 +63,7 @@
     {
       "id": "batch-01-hero-landmarks-a",
       "status": "pending",
+      "tier": "landmarks",
       "districts": ["capitol", "uptown", "talisay"],
       "assets": [
         {
@@ -87,6 +95,7 @@
     {
       "id": "batch-02-hero-landmarks-b",
       "status": "pending",
+      "tier": "landmarks",
       "districts": ["itpark", "uptown", "tabunok"],
       "assets": [
         {
@@ -119,6 +128,7 @@
     {
       "id": "batch-03-kitbash-itpark-uptown",
       "status": "pending",
+      "tier": "kitbash",
       "districts": ["itpark", "uptown"],
       "assets": [
         { "id": "kit_bpo_tower_bay", "name": "BPO glass-curtain tower bay", "w": 13, "d": 13, "h": 35, "maxTris": 1200, "cues": ["curtain-wall grid on the glass slot", "recessed lobby level", "mullions and floor spandrels", "flat roof with plant box"] },
@@ -130,6 +140,7 @@
     {
       "id": "batch-04-kitbash-capitol-banawa",
       "status": "pending",
+      "tier": "kitbash",
       "districts": ["capitol", "banawa"],
       "assets": [
         { "id": "kit_midcentury_shophouse", "name": "Mid-century concrete shophouse", "w": 11, "d": 9, "h": 9, "maxTris": 1200, "cues": ["concrete brise-soleil fins", "jalousie window bands", "shop below, dwelling above", "flat roof with parapet"] },
@@ -141,6 +152,7 @@
     {
       "id": "batch-05-kitbash-south-highway",
       "status": "pending",
+      "tier": "kitbash",
       "districts": ["labangon", "south_highway", "tabunok", "talisay"],
       "assets": [
         { "id": "kit_sari_sari", "name": "Sari-sari store with yero roof", "w": 7, "d": 7, "h": 4.3, "maxTris": 1200, "cues": ["grilled service window with a counter", "sloped corrugated yero roof", "bench at the front", "small signage panels"] },
@@ -152,6 +164,7 @@
     {
       "id": "batch-06-street-foliage-furniture",
       "status": "pending",
+      "tier": "street",
       "districts": ["itpark", "uptown", "capitol", "banawa", "labangon", "south_highway", "tabunok", "talisay"],
       "assets": [
         { "id": "kit_acacia_crown", "name": "Faceted Firewatch acacia tree crown", "w": 6, "d": 6, "h": 3, "maxTris": 900, "cues": ["broad flattened layered clumps", "a few limb stubs underneath", "origin at the bottom centre of the crown; trunk is placed by the runtime"] },

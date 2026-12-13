@@ -132,11 +132,11 @@ reviewable result.
 2. It reads `assets/exteriors/queue.json` and takes the first `pending` batch in file order, only
    once every entry in `prerequisites` is `done`. It marks the batch `in_progress`.
 3. **One `gpt-6.3-astra` run per batch, 3–4 `.forma` assets**, written to
-   `assets/src/forma/exteriors/`. The run gets that batch, the conventions and palette from the
+   `assets/src/forma/exteriors/<tier>/`. The run gets that batch, the conventions and palette from the
    manifest and one existing `.forma` file as a syntax example, not the whole repository.
 4. Blender consolidates each scene into **one mesh, one primitive, one material**
    (`mat_exterior`), writes the 5×1 palette UVs and `COLOR_0` shading, and exports
-   `public/assets/exteriors/<id>.glb`.
+   `public/assets/exteriors/<tier>/<id>.glb` (`<tier>` is `landmarks`, `kitbash` or `street`).
 5. `assets/src/blender/verify.py` is the gate: triangle budget, single mesh and material, palette
    UVs, bounds against the manifest `w` / `d` / `h`, origin and facing. A failed asset is not
    committed.
