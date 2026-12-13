@@ -2,6 +2,7 @@ import type { SoundEngine } from '../audio/SoundEngine';
 import type { Direction, Route42E, RoutePose } from '../route/Route42E';
 import { MOODS, type Atmosphere, type LabSettings, type MoodId } from '../scene/Atmosphere';
 import { MiniMap } from './MiniMap';
+import { PAINT_DEFAULTS, type PainterlySettings } from '../shaders/painterly';
 import { PerfHud, type PerfSnapshot } from './PerfHud';
 
 export interface HudActions {
@@ -9,6 +10,8 @@ export interface HudActions {
   lugar(): void;
   recenter(): void;
   setAnalog(enabled: boolean): void;
+  painterly: Readonly<PainterlySettings>;
+  setPainterly(values: Partial<PainterlySettings>): void;
   jumpTo(s: number): void;
   readPerf(): PerfSnapshot;
   targetFps(): number;
@@ -61,6 +64,7 @@ export class Hud {
     this.bind();
     this.syncMood();
     this.syncFps();
+    this.syncPainterly();
     this.syncSliders();
     this.syncAudio();
     this.wake();
@@ -78,6 +82,13 @@ export class Hud {
     const cap = this.actions.targetFps();
     for (const button of this.root.querySelectorAll<HTMLButtonElement>('button[data-fps]')) {
       button.setAttribute('aria-pressed', String(Number(button.dataset.fps) === cap));
+    }
+  }
+
+  syncPainterly(): void {
+    for (const input of this.root.querySelectorAll<HTMLInputElement>('input[data-paint]')) {
+      input.value = String(this.actions.painterly[input.dataset.paint as keyof PainterlySettings]);
+      this.syncOutput(input);
     }
   }
 
@@ -195,6 +206,7 @@ export class Hud {
             break;
           case 'reset':
             this.atmosphere.reset();
+            this.actions.setPainterly(PAINT_DEFAULTS);
             this.syncSliders();
             break;
         }
@@ -214,6 +226,7 @@ export class Hud {
           this.syncOutput(input);
         }
         const volume = input.dataset.volume;
+        if (input.dataset.paint) this.actions.setPainterly({ [input.dataset.paint]: Number(input.value) });
         if (volume === 'master' || volume === 'ambience') {
           this.sound.settings[volume] = Number(input.value);
           this.sound.applySettings();
@@ -482,6 +495,10 @@ function template(route: Route42E): string {
       </div>
       <h3>Atmosphere</h3>
       ${sliders}
+      <h3>Paint</h3>
+      ${slider('Painterly', 'data-paint="strength" min="0" max="1" step="0.01"')}
+      ${slider('Brush', 'data-paint="brush" min="0" max="1" step="0.01"')}
+      ${slider('Impasto', 'data-paint="impasto" min="0" max="1" step="0.01"')}
       <h3>Mix</h3>
       ${slider('Master Volume', 'data-volume="master" min="0" max="1" step="0.01"')}
       ${slider('Ambience Volume', 'data-volume="ambience" min="0" max="1" step="0.01"')}

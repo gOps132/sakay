@@ -28,8 +28,22 @@ npm run build:assets # rebuild public/assets/**/*.glb (needs Blender 4.5; see as
 | `P` / "Perf" in the Lab | Performance counters (FPS, draw calls, GPU memory, streaming) |
 | Drop audio files on the window | Play your own music (loops as a playlist) |
 
-The Lab's **Astigmatism** dial streaks bright lights the way an astigmatic eye sees them;
-`0` turns it off. Like grain, speed and sway, it stays put when you change mood.
+The Lab's **Astigmatism** dial (default `1.85`) streaks bright lights the way an astigmatic
+eye sees them; `0` turns it off. Like grain (`0.43`), cruise speed (`46 km/h`) and suspension
+sway (`1.90`), it stays put when you switch moods (default **Night**).
+
+**Painterly** is on by default (`0.71`, **Brush** `1.00`, **Impasto** `0.00`). Pass
+`?painterly=0` (or `?painterly=off`) to turn it off cleanly, or `?painterly=1` for full paint.
+In the Lab, **Brush** moves from fine to bold and **Impasto** adds directional ridge lighting.
+All three sliders run from 0 to 1.
+The paint runs as a 2-pass CSS-resolution pipeline driven by a 3D normal, depth and semantic-class
+G-buffer: overlapping Voronoi-cell SDF brushstrokes reconstruct each surface with depth-sorted
+overdraw and a semantic directional flow field (sun-halo sky swirl, architectural gravity and travel
+parallax, cabin contours, garment and portrait light-terminator isophotes, and gravity-draped hair),
+followed by optional central-difference impasto bump lighting (short-circuited when Impasto is `0`).
+Nothing runs and no paint buffers are allocated when Painterly is `0`.
+In development, inspect `window.__sakay.painterly` or call
+`window.__sakay.setPainterly({ strength: 0.71, brush: 1.0, impasto: 0.0 })`.
 
 Sound starts on your first click or key press. "Music" mutes only the music, so the jeep
 ambience can sit under whatever you're playing elsewhere.
@@ -93,8 +107,9 @@ src/
   engine/                Engine (fixed timestep), Spring, JeepPhysics (ride state machine)
   route/Route42E         the baked loop: poses, curvature, landmarks
   scene/                 JeepInterior + interior/ (grab handles, cabin fixtures), AssetLibrary, Figure + Passengers, CityStreamer + city/,
-                         StreetLife (traffic, pedestrians), Atmosphere, PostFX, HalfResPass
-  shaders/               halation, scatter, streaks, analog finish, window film, sky, dust
+                         StreetLife (traffic, pedestrians), Atmosphere, PostFX, HalfResPass, SemanticPass, PaintPass
+  shaders/               halation, scatter, streaks, analog finish, window film, sky, dust,
+                         painterly Monet strokes & impasto
   camera/SeatedCamera    seated point of view
   audio/                 SoundEngine (ambience, effects, user tracks), LofiSynth
   ui/                    Hud (controls, Atmosphere Lab), MiniMap, PerfHud

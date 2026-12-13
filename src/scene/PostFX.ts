@@ -7,10 +7,13 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { clamp, smoothstep } from '../engine/Spring';
 import { FinishShader } from '../shaders/finish';
 import { HalationShader } from '../shaders/halation';
+import { PAINT_DEFAULTS, type PainterlySettings } from '../shaders/painterly';
 import { ScatterShader } from '../shaders/scatter';
 import { StreakShader } from '../shaders/streaks';
+import type { AssetLibrary } from './AssetLibrary';
 import type { Atmosphere } from './Atmosphere';
 import { HalfResPass } from './HalfResPass';
+import { PaintPass } from './PaintPass';
 
 /**
  * Everything in linear HDR. The scene is drawn into the only multisampled
@@ -91,38 +94,75 @@ function shaderMaterial(shader: { name: string; uniforms: Record<string, THREE.I
   });
 }
 
-/** Scene → bloom → astigmatism/halation/flare (linear HDR) → tone map → analog finish. */
+/** Scene → bloom → astigmatism/halation/flare (linear HDR) → tone map → paint (CSS res) → analog finish. */
 export class PostFX {
   analogFinish = true;
 
   private readonly composer: EffectComposer;
   private readonly stage: SceneStage;
   private readonly output = new OutputPass();
+  private readonly paint: PaintPass;
+  private readonly settings = { ...PAINT_DEFAULTS };
   private readonly finish = new ShaderPass(FinishShader);
   private readonly sunPoint = new THREE.Vector3();
   private readonly forward = new THREE.Vector3();
+  private readonly sunView = new THREE.Vector3();
+  private readonly motionView = new THREE.Vector3();
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     private readonly camera: THREE.PerspectiveCamera,
+    cloth: AssetLibrary['clothUniforms'],
   ) {
     const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
     this.composer = new EffectComposer(renderer, target);
     this.stage = new SceneStage(scene, camera);
     this.composer.addPass(this.stage);
     this.composer.addPass(this.output);
+    this.paint = new PaintPass(scene, camera, cloth);
+    this.paint.enabled = false;
+    this.composer.addPass(this.paint);
     this.composer.addPass(this.finish);
+  }
+
+  get painterly(): Readonly<PainterlySettings> {
+    return this.settings;
+  }
+
+  setPainterly(values: Partial<PainterlySettings>): void {
+    for (const key of ['strength', 'brush', 'impasto'] as const) {
+      const value = values[key];
+      if (value !== undefined && Number.isFinite(value)) this.settings[key] = clamp(value, 0, 1);
+    }
+    const { strength, brush, impasto } = this.settings;
+    this.paint.enabled = strength > 0.001;
+    this.paint.strokeUniforms.uStrength!.value = strength;
+    this.paint.strokeUniforms.uBrush!.value = brush;
+    this.paint.strokeUniforms.uImpasto!.value = impasto;
+    this.paint.impastoUniforms.uStrength!.value = strength;
+    this.paint.impastoUniforms.uImpasto!.value = impasto;
+
+    // While painting, the finish reads the CSS-resolution result instead of the composer's buffer.
+    this.finish.textureID = this.paint.enabled ? 'unused' : 'tDiffuse';
+    if (this.paint.enabled) this.finish.uniforms.tDiffuse!.value = this.paint.texture;
+    else this.paint.releaseGPU();
+  }
+
+  /** Dev inspection of the G-buffer (needs paint on): 0 off, 1 normals, 2 depth, 3 classes. */
+  set gbufferDebug(mode: number) {
+    this.paint.debugMode = mode;
   }
 
   setSize(width: number, height: number, pixelRatio: number): void {
     this.stage.pixelRatio = pixelRatio;
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(width, height);
+    this.paint.setCssSize(width, height);
     (this.finish.uniforms.uResolution!.value as THREE.Vector2).set(width, height);
   }
 
-  update(elapsed: number, atmosphere: Atmosphere): void {
+  update(elapsed: number, atmosphere: Atmosphere, speed = 0): void {
     const k = atmosphere.config;
     this.renderer.toneMappingExposure = k.exposure;
 
@@ -152,6 +192,24 @@ export class PostFX {
     streaks.material.uniforms.uAstigmatism!.value = k.astigmatism;
     (uniforms.uTint!.value as THREE.Color).copy(k.sunColor);
 
+    if (this.paint.enabled) {
+      const { x, y } = this.camera.rotation;
+      const strokes = this.paint.strokeUniforms;
+      (strokes.uLook!.value as THREE.Vector2).set(y, -x);
+      (strokes.uSunScreen!.value as THREE.Vector2).copy(uniforms.uSunScreen!.value as THREE.Vector2);
+      strokes.uSunVisibility!.value = uniforms.uSunVisibility!.value;
+      this.sunView.copy(atmosphere.sunDir).transformDirection(this.camera.matrixWorldInverse);
+      (strokes.uSunDirView!.value as THREE.Vector3).copy(this.sunView);
+      // Passing street moves +Z in cabin space; project into camera XY for travel-parallax flow.
+      this.motionView.set(0, 0, 1).transformDirection(this.camera.matrixWorldInverse);
+      const speedFactor = clamp(speed / 12.8, 0, 1.5);
+      (strokes.uMotion!.value as THREE.Vector2).set(this.motionView.x * speedFactor, this.motionView.y * speedFactor);
+
+      const impasto = this.paint.impastoUniforms;
+      (impasto.uSunScreen!.value as THREE.Vector2).copy(uniforms.uSunScreen!.value as THREE.Vector2);
+      impasto.uSunVisibility!.value = uniforms.uSunVisibility!.value;
+      (impasto.uSunColor!.value as THREE.Color).copyLinearToSRGB(k.sunColor);
+    }
     const finish = this.finish.uniforms;
     finish.uTime!.value = elapsed % 100;
     finish.uGrain!.value = this.analogFinish ? k.grain : 0;
@@ -163,7 +221,7 @@ export class PostFX {
     this.composer.render();
   }
 
-  /** Draws one frame with every optional pass on, so nothing is left to upload later. */
+  /** Warm the streaks even when disabled; experimental paint stays opt-in. */
   prewarm(): void {
     const amount = this.stage.streaks.material.uniforms.uAstigmatism!;
     const previous = amount.value as number;
@@ -175,6 +233,7 @@ export class PostFX {
   dispose(): void {
     this.stage.dispose();
     this.output.dispose();
+    this.paint.dispose();
     this.finish.dispose();
     this.composer.dispose();
   }

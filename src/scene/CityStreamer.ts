@@ -132,6 +132,7 @@ export class CityStreamer {
     private readonly route: Route42E,
     exteriors: AssetLibrary['landmarks'],
   ) {
+    this.group.userData.semanticClass = 'city';
     this.group.add(this.sway);
     this.sway.add(this.turn);
     this.turn.add(this.content);

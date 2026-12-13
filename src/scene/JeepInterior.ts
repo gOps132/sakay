@@ -79,6 +79,7 @@ export class JeepInterior {
     this.signMaterial = buildSignboard(this.group, kit);
     buildCardReader(this.group, kit);
     buildFareBox(this.group, kit);
+    this.group.userData.semanticClass = 'cabin';
   }
 
   dispose(): void {
