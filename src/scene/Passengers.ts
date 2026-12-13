@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import type { JeepPhysics } from '../engine/JeepPhysics';
 import { Spring2, clamp, damp, smoothstep } from '../engine/Spring';
-import type { AssetLibrary } from './AssetLibrary';
-import { BUILD_BELLY, BUILD_SPREAD, Figure, createPose, randomOutfit, type Outfit, type Pose } from './Figure';
+import { STUDENT, type AssetLibrary } from './AssetLibrary';
+import { BUILD_BELLY, BUILD_BROAD, BUILD_SPREAD, Figure, createPose, randomOutfit, type Outfit, type Pose } from './Figure';
 import type { Strap } from './JeepInterior';
 import { CABIN, KERB_SEATS_Z, OWN_SEATS_Z, VIEWER } from './layout';
 
@@ -45,8 +45,6 @@ const MIN_RIDERS = 8;
 const DOOR_Z = (CABIN.doorFront + CABIN.doorBack) / 2;
 /** Figure slots: a full jeep, plus boarders overlapping with riders still getting off. */
 const SLOTS = MAX_RIDERS + 3;
-/** Builds wide enough that two of them should not share neighbouring seats. */
-const BROAD = 2;
 
 const handWorld = new THREE.Vector3();
 
@@ -82,11 +80,11 @@ export class Passengers {
     const bare = { bag: null, lanyard: false, phone: false, umbrella: false, sunglasses: false };
     const opening: [Seat, Behavior, Partial<Outfit>][] = [
       [seatAt(1, -0.96), 'window', { ...bare, build: 2, footwear: 3, umbrella: true }],
-      [seatAt(1, -0.4), 'phone', { ...bare, build: 0, footwear: 0, lanyard: true, phone: true }],
+      [seatAt(1, -0.4), 'phone', { ...bare, build: STUDENT, footwear: 4, phone: true }],
       [seatAt(1, 0.17), 'drowsy', { ...bare, build: 1, footwear: 2, bag: 'tote' }],
       [seatAt(1, 0.74), 'clasp', { ...bare, build: 3, footwear: 1, bag: 'sling', sunglasses: true }],
       [seatAt(1, 1.88), 'rest', { build: 1, footwear: 4 }],
-      [seatAt(1, -1.52), 'clasp', { build: 0 }],
+      [seatAt(1, -1.52), 'clasp', { ...bare, build: 0, footwear: 0, lanyard: true }],
       [seatAt(-1, -0.72), 'phone', { ...bare, phone: true, build: 1 }],
       [seatAt(-1, 0.88), 'drowsy', {}],
       [seatAt(-1, 2.0), 'window', {}],
@@ -257,14 +255,17 @@ export class Passengers {
 
   private createRider(figure: Figure, seat: Seat | null, overrides: Partial<Outfit> = {}): Rider {
     const worn = new Set(this.riders.map((r) => r.figure.outfit.top));
-    let outfit = randomOutfit(this.rng);
-    // Re-roll a few times so neighbours rarely turn up in matching tops.
-    for (let i = 0; i < 6 && worn.has(outfit.top); i++) outfit = randomOutfit(this.rng);
+    let outfit = randomOutfit(this.rng, overrides.build);
+    // Re-roll a few times so neighbours rarely turn up in matching tops (uniforms always match).
+    for (let i = 0; i < 6 && outfit.build !== STUDENT && worn.has(outfit.top); i++) {
+      outfit = randomOutfit(this.rng, overrides.build);
+    }
     // Two broad builds side by side would overlap at the shoulders.
     const crowded = this.riders.some(
-      (r) => seat && r.seat && r.seat.side === seat.side && Math.abs(r.seat.z - seat.z) < 0.7 && r.figure.outfit.build >= BROAD,
+      (r) => seat && r.seat && r.seat.side === seat.side && Math.abs(r.seat.z - seat.z) < 0.7 && BUILD_BROAD[r.figure.outfit.build],
     );
-    if (crowded) outfit.build %= BROAD;
+    // Broad builds (2, 3) swap for the matching narrow ones (0, 1).
+    if (crowded && BUILD_BROAD[outfit.build]) outfit.build -= 2;
     figure.configure({ ...outfit, ...overrides });
     const rider: Rider = {
       figure,
@@ -508,7 +509,7 @@ export class Passengers {
           right.set(-0.12, 0.65, 0.23 + belly);
           break;
         case 'phone':
-          left.set(0.07, 0.8, 0.23 + belly);
+          left.set(0.06, 0.8, 0.24 + belly);
           right.set(-0.075, 0.82, 0.25 + belly);
           headPitch = 0.42 + Math.sin(t * 0.5) * 0.04;
           headYaw *= 0.25;
@@ -540,8 +541,8 @@ export class Passengers {
       }
       // Hands go to whatever is on the lap.
       if (outfit.bag === 'tote') {
-        left.set(0.15, 0.84, 0.21 + belly);
-        right.set(-0.15, 0.84, 0.21 + belly);
+        left.set(0.14, 0.77, 0.2 + belly);
+        right.set(-0.14, 0.77, 0.2 + belly);
       } else if (outfit.bag === 'sling' && !phoneOut) {
         left.set(0.13, 0.69, 0.23 + belly);
         right.set(-0.13, 0.69, 0.23 + belly);

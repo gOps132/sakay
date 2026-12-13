@@ -60,11 +60,14 @@ Cabin axes: `+X` is the kerb (door) side, `-Z` is forward.
   exception is the commuter library: `.glb` files built reproducibly and offline by the
   Blender (`bpy`) + Forma (`forma-3d`) pipeline (`assets/src/` -> `public/assets/`,
   `npm run build:assets`). Change the source and rebuild; follow `assets/ASSET_CONTRACT.md`.
-  - **Mesh budget**: one glTF mesh per file (a commuter has five palette primitives, a prop
-    has one), at most 3k triangles per commuter and about 1.6k per prop. No textures.
+  - **Mesh budget**: one glTF mesh and one primitive per file, so a commuter body is one draw
+    call; at most 3k triangles per commuter and about 1.6k per prop. The only texture is each
+    commuter's embedded 5×1 palette preview, which the runtime replaces.
   - **No runtime network**: `AssetLibrary` loads the files once from the app's own origin.
-  - **GPU disposal**: geometry and materials are shared by all riders and freed by
-    `AssetLibrary`; `Figure` slots are pooled and free only their skeletons.
+  - **GPU disposal**: `AssetLibrary` frees the shared geometry, the prop material and every
+    rider slot's palette material and its `DataTexture` (disposing a material does not free its
+    map). `Figure` slots are pooled and free only their skeletons; recolour a slot by
+    rewriting its palette, never by making a new texture.
   - Do not add other binary models or image assets unless explicitly approved.
 - **Streaming discipline**: the city loads and unloads through a strict corridor window
   around the jeep (`CityStreamer`). Nothing outside the window stays in the scene graph.

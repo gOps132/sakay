@@ -4,10 +4,10 @@ Agreed next steps for sakay. Each part has a tracking issue on
 [gOps132/sakay](https://github.com/gOps132/sakay/issues); the issue holds the detail and acceptance criteria.
 
 - [x] **1. Filipino / Cebuano commuter NPCs and cloth simulation** — [#1](https://github.com/gOps132/sakay/issues/1)
-  - [x] Firewatch-style faceted commuters and props, built reproducibly offline with Blender + Forma to `.glb` (`npm run build:assets`), with GPU vertex-shader hem/sleeve sway and spring-driven lanyard and bag swing (this replaces the NeDO WebGPU neural cloth idea).
+  - [x] Firewatch-style faceted commuters and props, built reproducibly offline with Blender + Forma to `.glb` (`npm run build:assets`), one draw call per body, with GPU vertex-shader hem/sleeve/hair sway and spring-driven lanyard and bag swing (this replaces the NeDO WebGPU neural cloth idea).
   - [x] Randomized Cebuano footwear: *tsinelas* / flip-flops, slides/sandals, clogs, sneakers, office/school black shoes.
-  - [x] Realistic body diversity: varied heights, shoulder widths, slim/average/stocky/heavier builds, posture/slouch, knee-spread.
-  - [x] Local outfits and accessories: oversized tees, IT Park BPO lanyards/IDs, polo-and-trousers office/school looks, shorts, umbrellas, eco-bags/totes, sling bags, phones, sunglasses.
+  - [x] Realistic body diversity: varied heights, shoulder widths, slim/average/stocky/heavier/student builds, posture/slouch, knee-spread.
+  - [x] Local outfits and accessories: oversized tees, IT Park BPO lanyards/IDs, school uniforms, polo-and-trousers office looks, shorts, umbrellas, eco-bags/totes, sling bags, phones, sunglasses.
 
 - [x] **2. Accurate Mango Jeep (Class 2 PUV) interior geometry** — [#2](https://github.com/gOps132/sakay/issues/2)
   - [x] Authentic swaying grab handles: overhead tubular rail clamps, flexible strap webbing, rigid clear acrylic ad-insert housing with a rounded bottom grip bar, two-stage pendulum physics, neighbour damping.

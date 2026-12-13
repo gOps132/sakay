@@ -34,7 +34,7 @@ The Lab's **Astigmatism** dial streaks bright lights the way an astigmatic eye s
 Sound starts on your first click or key press. "Music" mutes only the music, so the jeep
 ambience can sit under whatever you're playing elsewhere.
 
-Add `?seed=123` to the URL to get the same crowd again (builds, clothes, footwear and what
+Riders come in five builds, including a student in school uniform. Add `?seed=123` to the URL to get the same crowd again (builds, clothes, footwear and what
 they carry).
 
 ## Performance

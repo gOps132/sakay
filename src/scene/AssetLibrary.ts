@@ -7,14 +7,12 @@ import { createRimMaterial } from './materials';
  * loaded once from `public/assets/`, then shared by every rider.
  */
 
-export const BUILDS = ['slim', 'average', 'stocky', 'heavy'] as const;
+export const BUILDS = ['slim', 'average', 'stocky', 'heavy', 'student'] as const;
+/** The school-uniform build. */
+export const STUDENT = BUILDS.indexOf('student');
 export const FOOTWEAR = ['tsinelas', 'slides', 'clogs', 'sneakers', 'black_shoes'] as const;
 export const PROPS = ['sling_bag', 'bpo_lanyard', 'phone', 'tote_bag', 'umbrella', 'sunglasses'] as const;
 export type Prop = (typeof PROPS)[number];
-
-/** Material slots of a commuter, matching the glTF material names. */
-export const REGIONS = ['mat_skin', 'mat_top', 'mat_bottom', 'mat_hair', 'mat_accent'] as const;
-export type Region = (typeof REGIONS)[number] | 'mat_prop';
 
 export const BONES = [
   'pelvis', 'spine', 'chest', 'neck', 'head',
@@ -35,8 +33,14 @@ export interface CommuterTemplate {
   bind: Record<BoneName, BoneBind>;
 }
 
+/** One rider slot's colours: a material over a 5×1 texture of skin, top, bottom, hair, accent. */
+export interface Palette {
+  material: THREE.MeshStandardMaterial;
+  paint(skin: string, top: string, bottom: string, hair: string): void;
+}
+
 export class AssetLibrary {
-  /** Drives the cloth flutter on tops and bottoms; written once per frame. */
+  /** Drives the flutter of hems, sleeves and hair; written once per frame. */
   readonly clothUniforms = {
     uTime: { value: 0 },
     /** Cabin-space hem displacement from braking and cornering, metres. */
@@ -45,7 +49,8 @@ export class AssetLibrary {
     uFlutter: { value: 0 },
   };
 
-  private readonly materials = new Map<string, THREE.MeshStandardMaterial>();
+  private readonly palettes: THREE.MeshStandardMaterial[] = [];
+  private prop: THREE.MeshStandardMaterial | null = null;
 
   private constructor(
     readonly commuters: CommuterTemplate[],
@@ -75,23 +80,49 @@ export class AssetLibrary {
     );
   }
 
-  /** One shared matte material per slot and colour. Accents and props stay white. */
-  material(region: Region, hex = '#ffffff'): THREE.MeshStandardMaterial {
-    const key = `${region}:${hex}`;
-    let material = this.materials.get(key);
-    if (!material) {
-      material = createRimMaterial({ color: hex, roughness: 0.85, vertexColors: true }, 0.55);
-      material.name = region;
-      if (region === 'mat_top' || region === 'mat_bottom') this.addSway(material, region);
-      this.materials.set(key, material);
-    }
-    return material;
+  /**
+   * A palette for one rider slot. Recolouring rewrites its 20 bytes in place, so boarding
+   * never creates a texture.
+   */
+  createPalette(): Palette {
+    const data = new Uint8Array(20).fill(255);
+    const map = new THREE.DataTexture(data, 5, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.minFilter = map.magFilter = THREE.NearestFilter;
+    map.generateMipmaps = false;
+    map.needsUpdate = true;
+    const material = createRimMaterial({ map, roughness: 0.85, vertexColors: true }, 0.55);
+    material.name = 'mat_commuter';
+    this.addSway(material);
+    this.palettes.push(material);
+    const write = (slot: number, hex: string) => {
+      const rgb = Number.parseInt(hex.slice(1), 16);
+      data[slot * 4] = rgb >> 16;
+      data[slot * 4 + 1] = (rgb >> 8) & 255;
+      data[slot * 4 + 2] = rgb & 255;
+    };
+    return {
+      material,
+      paint(skin, top, bottom, hair) {
+        write(0, skin);
+        write(1, top);
+        write(2, bottom);
+        write(3, hair);
+        map.needsUpdate = true;
+      },
+    };
+  }
+
+  /** The one matte material of every prop and shoe; colour comes from the vertices. */
+  propMaterial(): THREE.MeshStandardMaterial {
+    this.prop ??= createRimMaterial({ roughness: 0.85, vertexColors: true }, 0.55);
+    return this.prop;
   }
 
   /** Meshes that upload every shared prop geometry when drawn once. */
   warmup(): THREE.Group {
     const group = new THREE.Group();
-    const material = this.material('mat_prop');
+    const material = this.propMaterial();
     for (const { right, left } of this.footwear) group.add(new THREE.Mesh(right, material), new THREE.Mesh(left, material));
     for (const name of PROPS) group.add(new THREE.Mesh(this.props[name], material));
     return group;
@@ -100,8 +131,14 @@ export class AssetLibrary {
   /** Frees GPU memory. The CPU data stays, so a later frame simply uploads it again. */
   releaseGPU(): void {
     for (const geometry of this.geometries()) geometry.dispose();
-    for (const material of this.materials.values()) material.dispose();
-    this.materials.clear();
+    for (const material of this.palettes) {
+      // Disposing a material leaves its map on the GPU.
+      material.map!.dispose();
+      material.dispose();
+    }
+    this.palettes.length = 0;
+    this.prop?.dispose();
+    this.prop = null;
   }
 
   /** Full teardown. The library cannot be used afterwards. */
@@ -128,17 +165,11 @@ export class AssetLibrary {
   }
 
   /**
-   * Hem and sleeve flutter. Weights come from bind-pose height, so tops move at the hem and
-   * sleeve ends, bottoms at shorts hems and trouser cuffs.
+   * Flutter and ride sway for hems, sleeve ends and hair tips. The palette U coordinate names
+   * the region (.3 top, .5 bottom, .7 hair) and bind-pose height says how loose a vertex is.
    */
-  private addSway(material: THREE.MeshStandardMaterial, region: 'mat_top' | 'mat_bottom'): void {
+  private addSway(material: THREE.MeshStandardMaterial): void {
     const rim = material.onBeforeCompile.bind(material);
-    const weight =
-      region === 'mat_top'
-        ? `max(1.0 - smoothstep(0.87, 1.04, position.y),
-             smoothstep(0.2, 0.25, abs(position.x)) * (1.0 - smoothstep(1.09, 1.2, position.y)))`
-        : `max(smoothstep(0.48, 0.53, position.y) * (1.0 - smoothstep(0.54, 0.66, position.y)),
-             0.6 * (1.0 - smoothstep(0.12, 0.3, position.y)))`;
     material.onBeforeCompile = (shader, renderer) => {
       rim(shader, renderer);
       Object.assign(shader.uniforms, this.clothUniforms);
@@ -154,14 +185,21 @@ export class AssetLibrary {
           '#include <skinning_vertex>',
           `#include <skinning_vertex>
           {
-            float hem = ${weight};
+            float top = step(abs(uv.x - 0.3), 0.05) * max(
+              1.0 - smoothstep(0.87, 1.04, position.y),
+              smoothstep(0.2, 0.25, abs(position.x)) * (1.0 - smoothstep(1.09, 1.2, position.y)));
+            float bottom = step(abs(uv.x - 0.5), 0.05) * max(
+              smoothstep(0.48, 0.53, position.y) * (1.0 - smoothstep(0.54, 0.66, position.y)),
+              0.6 * (1.0 - smoothstep(0.12, 0.3, position.y)));
+            float hair = step(abs(uv.x - 0.7), 0.05) * (1.0 - smoothstep(1.4, 1.66, position.y));
+            float loose = top + bottom + 1.5 * hair;
             float ripple = sin(uTime * 11.0 + position.x * 31.0 + position.y * 23.0);
             // Row-vector product: cabin-space sway into the rider's own axes.
-            transformed += hem * (uSway * mat3(modelMatrix) + normal * ripple * uFlutter);
+            transformed += loose * (uSway * mat3(modelMatrix) + normal * ripple * uFlutter);
           }`,
         );
     };
-    material.customProgramCacheKey = () => `sakay-cloth-${region}`;
+    material.customProgramCacheKey = () => 'sakay-commuter';
   }
 }
 
@@ -178,6 +216,15 @@ function template(scene: THREE.Object3D): CommuterTemplate {
       parentInverse: bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert(),
     };
   }
+  // The baked palette is only a preview: every rider slot brings its own.
+  scene.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    for (const material of [mesh.material].flat()) {
+      (material as THREE.MeshStandardMaterial).map?.dispose();
+      material.dispose();
+    }
+  });
   return { scene, bind };
 }
 

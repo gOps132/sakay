@@ -6,12 +6,12 @@ import {
   BUILDS,
   FOOTWEAR,
   PROPS,
-  REGIONS,
+  STUDENT,
   type AssetLibrary,
   type BoneName,
   type CommuterTemplate,
+  type Palette,
   type Prop,
-  type Region,
 } from './AssetLibrary';
 
 /** Who a rider is: build, posture, colours and what they carry. */
@@ -40,25 +40,33 @@ const SKIN = ['#d39568', '#bc704b', '#af6442', '#975333', '#e0a878', '#c5855a'];
 const TOPS = ['#e76a37', '#318980', '#e2a337', '#9e4043', '#ffedbf', '#4f6f9f', '#7d8f4e', '#c2556a', '#e6dfd0', '#2f4468'];
 const BOTTOMS = ['#30455b', '#293551', '#425960', '#283352', '#6b5a48', '#2b2a30', '#8a7a5c'];
 const HAIR = ['#241c2a', '#38222a', '#1c1618', '#4a2e22'];
+/** School uniform: white blouse; navy, slate, maroon or forest below. */
+const UNIFORM_TOP = '#f3f1eb';
+const UNIFORM_BOTTOMS = ['#263252', '#475368', '#6b2735', '#2c4a3a'];
+const DARK_HAIR = ['#1c1618', '#241c2a', '#2a1c1c'];
+const SNEAKERS = FOOTWEAR.indexOf('sneakers');
+const BLACK_SHOES = FOOTWEAR.indexOf('black_shoes');
 
 /** A repeatable draw from `rng`, a source of numbers in [0, 1). */
-export function randomOutfit(rng: () => number): Outfit {
+export function randomOutfit(rng: () => number, build = Math.floor(rng() * BUILDS.length)): Outfit {
   const from = <T>(items: readonly T[]): T => items[Math.floor(rng() * items.length)]!;
   const between = (min: number, max: number) => min + rng() * (max - min);
   const bagRoll = rng();
   const bag = bagRoll < 0.25 ? 'sling' : bagRoll < 0.45 ? 'tote' : null;
   // Both hands are never asked to hold two things: an umbrella rules out a phone or tote.
   const umbrella = bag !== 'tote' && rng() < 0.18;
+  const student = build === STUDENT;
   return {
-    build: Math.floor(rng() * BUILDS.length),
+    build,
     scale: between(0.95, 1.035),
     slouch: between(-0.02, 0.13),
     kneeSpread: between(0.01, 0.2),
     skin: from(SKIN),
-    top: from(TOPS),
-    bottom: from(BOTTOMS),
-    hair: from(HAIR),
-    footwear: Math.floor(rng() * FOOTWEAR.length),
+    top: student ? UNIFORM_TOP : from(TOPS),
+    bottom: from(student ? UNIFORM_BOTTOMS : BOTTOMS),
+    hair: from(student ? DARK_HAIR : HAIR),
+    // School shoes, or sneakers.
+    footwear: student ? (rng() < 0.65 ? BLACK_SHOES : SNEAKERS) : Math.floor(rng() * FOOTWEAR.length),
     bag,
     lanyard: bag === null && rng() < 0.45,
     phone: !umbrella && bag !== 'tote' && rng() < 0.7,
@@ -121,8 +129,7 @@ interface Rig {
   root: THREE.Object3D;
   template: CommuterTemplate;
   bones: Record<BoneName, THREE.Bone>;
-  meshes: THREE.SkinnedMesh[];
-  regions: Region[];
+  mesh: THREE.SkinnedMesh;
 }
 
 /** A prop mounted on a bone: `socket` cancels the bone's bind roll, `hang` swings. */
@@ -138,20 +145,44 @@ const BOUNDS = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0.1), 1.3);
 const DEG = THREE.MathUtils.degToRad;
 const euler = (x: number, y: number, z: number) => new THREE.Quaternion().setFromEuler(new THREE.Euler(DEG(x), DEG(y), DEG(z)));
 
-/** Model-space orientations of the things held in a hand. */
+const axes = (fingers: THREE.Vector3, palm: THREE.Vector3) => {
+  const f = fingers.clone().normalize();
+  const p = palm.clone().addScaledVector(f, -palm.dot(f)).normalize();
+  return new THREE.Matrix4().makeBasis(f, p, new THREE.Vector3().crossVectors(f, p));
+};
+/** The right hand at bind: fingers down, palm facing the thigh (+X). */
+const BIND_HAND = axes(new THREE.Vector3(0, -1, 0), new THREE.Vector3(1, 0, 0)).transpose();
+/** Model-space delta that turns the right hand so its fingers and palm point the given ways. */
+const handTo = (fingers: THREE.Vector3, palm: THREE.Vector3) =>
+  new THREE.Quaternion().setFromRotationMatrix(axes(fingers, palm).multiply(BIND_HAND));
+
+/** Model-space orientations of bags, and of the phone's screen while being read. */
 const PHONE_READING = euler(35, 0, 0);
-const UMBRELLA_DOWN = euler(0, 0, 0);
-const UMBRELLA_ON_LAP = euler(0, 0, 90);
 const TOTE_AT_SIDE = euler(0, 90, 0);
+const TOTE_ON_LAP = euler(-32, 0, 0);
 const SLING_ON_LAP = euler(-7, 0, 0);
 const SLING_WORN = euler(0, 12, -12);
 
+/** Hand poses that wrap the fingers round what is held. */
+const PHONE_HAND = handTo(new THREE.Vector3(1, 0.35, 0.5), new THREE.Vector3(0, 0, -1).applyQuaternion(PHONE_READING));
+const UMBRELLA_LAP_HAND = handTo(new THREE.Vector3(0, -0.15, 1), new THREE.Vector3(0, -1, 0));
+const UMBRELLA_DOWN_HAND = handTo(new THREE.Vector3(0, -0.3, 0.95), new THREE.Vector3(1, 0, 0));
+/** Prop transforms in the hand's bind axes: centred in the palm, barely sunk into it. */
+const PHONE_GRIP = new THREE.Vector3(0.027, -0.058, 0.004);
+const PHONE_IN_HAND = PHONE_HAND.clone().invert().multiply(PHONE_READING);
+const UMBRELLA_GRIP = new THREE.Vector3(0.027, -0.055, 0.004);
+/** The umbrella lies across the palm: tip toward the lap's far side, or hanging down. */
+const UMBRELLA_LAP_IN_HAND = euler(-90, 0, 0);
+const UMBRELLA_DOWN_IN_HAND = euler(90, 0, 0);
+
 /** Per build: how far the lanyard sits off the chest. */
-const LANYARD_DEPTH = [0.9, 1, 1.12, 1.3];
+const LANYARD_DEPTH = [0.9, 1, 1.12, 1.3, 1];
 /** Per build: extra clearance for lap and belly items. */
-export const BUILD_BELLY = [0, 0, 0.02, 0.035];
+export const BUILD_BELLY = [0, 0, 0.02, 0.035, 0];
 /** Per build: half the extra shoulder spread. */
-export const BUILD_SPREAD = [-0.01, 0, 0.024, 0.034];
+export const BUILD_SPREAD = [-0.01, 0, 0.024, 0.034, 0];
+/** Builds wide enough that two of them should not share neighbouring seats. */
+export const BUILD_BROAD = [false, false, true, true, false];
 
 const scratchEuler = new THREE.Euler();
 const spineE = new THREE.Quaternion();
@@ -207,8 +238,8 @@ function solveLimb(rig: Rig, upper: BoneName, lower: BoneName, end: BoneName, ta
 }
 
 /**
- * A rider slot. It owns one clone of every build (sharing geometry and materials) plus a set
- * of prop mounts, so changing who sits in it allocates no GPU resources.
+ * A rider slot. It owns one clone of every build (sharing geometry), its own colour palette and
+ * a set of prop mounts, so changing who sits in it allocates no GPU resources.
  */
 export class Figure {
   readonly root = new THREE.Group();
@@ -218,32 +249,28 @@ export class Figure {
   private readonly shoes: [Mount, Mount];
   private readonly props: Record<Prop, Mount>;
   private readonly mounts: Mount[];
+  private readonly palette: Palette;
 
   constructor(private readonly assets: AssetLibrary, outfit: Outfit) {
+    this.palette = assets.createPalette();
     this.rigs = assets.commuters.map((template) => {
       const root = clone(template.scene);
-      const meshes: THREE.SkinnedMesh[] = [];
+      let mesh!: THREE.SkinnedMesh;
       root.traverse((object) => {
-        const mesh = object as THREE.SkinnedMesh;
-        if (mesh.isSkinnedMesh) meshes.push(mesh);
+        if ((object as THREE.SkinnedMesh).isSkinnedMesh) mesh = object as THREE.SkinnedMesh;
       });
-      const regions = meshes.map((mesh) => (mesh.material as THREE.Material).name as Region);
-      if (regions.length !== REGIONS.length) throw new Error('Unexpected commuter primitives');
-      // One skeleton (and one bone texture) per rig, not one per primitive.
-      for (const mesh of meshes) {
-        mesh.skeleton = meshes[0]!.skeleton;
-        mesh.boundingSphere = BOUNDS;
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-      }
+      mesh.material = this.palette.material;
+      mesh.boundingSphere = BOUNDS;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
       const bones = Object.fromEntries(BONES.map((name) => [name, root.getObjectByName(name)])) as Record<BoneName, THREE.Bone>;
-      return { root, template, bones, meshes, regions };
+      return { root, template, bones, mesh };
     });
 
     const mount = (geometry: THREE.BufferGeometry): Mount => {
       const socket = new THREE.Group();
       const hang = new THREE.Group();
-      const mesh = new THREE.Mesh(geometry, assets.material('mat_prop'));
+      const mesh = new THREE.Mesh(geometry, assets.propMaterial());
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       socket.add(hang);
@@ -265,13 +292,7 @@ export class Figure {
     this.root.add(rig.root);
     this.root.scale.setScalar(outfit.scale);
 
-    const hex = { mat_skin: outfit.skin, mat_top: outfit.top, mat_bottom: outfit.bottom, mat_hair: outfit.hair };
-    rig.meshes.forEach((mesh, i) => {
-      const region = rig.regions[i]!;
-      mesh.material = this.assets.material(region, hex[region as keyof typeof hex]);
-    });
-    const material = this.assets.material('mat_prop');
-    for (const m of this.mounts) m.mesh.material = material;
+    this.palette.paint(outfit.skin, outfit.top, outfit.bottom, outfit.hair);
 
     const footwear = this.assets.footwear[outfit.footwear]!;
     this.shoes[0].mesh.geometry = footwear.left;
@@ -290,6 +311,9 @@ export class Figure {
     for (const name of PROPS) this.props[name].socket.visible = carried[name];
     this.attach(this.props.phone, 'hand_R');
     this.attach(this.props.umbrella, 'hand_R');
+    this.props.phone.mesh.position.copy(PHONE_GRIP);
+    this.props.phone.mesh.quaternion.copy(PHONE_IN_HAND);
+    this.props.umbrella.mesh.position.copy(UMBRELLA_GRIP);
     this.attach(this.props.sunglasses, 'head');
     this.props.sunglasses.mesh.position.set(0, 0.08, 0.106);
     this.attach(this.props.bpo_lanyard, 'chest');
@@ -342,13 +366,21 @@ export class Figure {
     rotate(rig, 'head', endE);
 
     this.solveArm(pose, 'upperArm_L', 'forearm_L', 'hand_L', 0, 1);
-    if (outfit.bag === 'tote' && pose.sit <= 0.5) this.hold(this.props.tote_bag, 'hand_L', TOTE_AT_SIDE);
+    if (outfit.bag === 'tote' && pose.sit <= 0.5) this.hangTote();
     this.solveArm(pose, 'upperArm_R', 'forearm_R', 'hand_R', 1, -1);
-    if (outfit.umbrella) this.hold(this.props.umbrella, 'hand_R', pose.sit > 0.5 ? UMBRELLA_ON_LAP : UMBRELLA_DOWN);
-    if (outfit.phone) {
-      this.props.phone.socket.visible = pose.phoneOut;
-      this.hold(this.props.phone, 'hand_R', PHONE_READING);
+    if (outfit.phone) this.props.phone.socket.visible = pose.phoneOut;
+    let grip: THREE.Quaternion | null = null;
+    if (outfit.umbrella) {
+      const seated = pose.sit > 0.5;
+      grip = seated ? UMBRELLA_LAP_HAND : UMBRELLA_DOWN_HAND;
+      this.props.umbrella.mesh.quaternion.copy(seated ? UMBRELLA_LAP_IN_HAND : UMBRELLA_DOWN_IN_HAND);
+    } else if (outfit.phone && pose.phoneOut) {
+      grip = PHONE_HAND;
     }
+    // `limbD` is now the right forearm's delta; otherwise the hand simply follows it.
+    if (grip) endE.copy(limbD).invert().multiply(grip);
+    else endE.identity();
+    rotate(rig, 'hand_R', endE);
 
     this.solveLeg(pose, 'thigh_L', 'shin_L', 'foot_L', 0, 1);
     this.solveLeg(pose, 'thigh_R', 'shin_R', 'foot_R', 1, -1);
@@ -356,13 +388,13 @@ export class Figure {
     // Hanging things: the badge can only swing away from the chest.
     this.props.bpo_lanyard.hang.rotation.set(clamp(pose.swingX, -0.14, 0), 0, clamp(pose.swingZ, -0.12, 0.12));
     this.props.sling_bag.hang.rotation.set(clamp(pose.swingX * 0.3, -0.04, 0.04), 0, clamp(pose.swingZ * 0.4, -0.06, 0.06));
-    const tote = pose.sit > 0.5 ? 0.25 : 1;
+    const tote = pose.sit > 0.5 ? 0.15 : 1;
     this.props.tote_bag.hang.rotation.set(clamp(pose.swingX, -0.2, 0.2) * tote, 0, clamp(pose.swingZ, -0.2, 0.2) * tote);
   }
 
-  /** Frees this slot's bone textures. Geometry and materials are shared and stay. */
+  /** Frees this slot's bone textures. Geometry is shared; the library owns the palettes. */
   dispose(): void {
-    for (const rig of this.rigs) rig.meshes[0]!.skeleton.dispose();
+    for (const rig of this.rigs) rig.mesh.skeleton.dispose();
     this.root.clear();
     this.root.removeFromParent();
   }
@@ -381,28 +413,29 @@ export class Figure {
       const bone = seated ? 'pelvis' : 'spine';
       if (sling.socket.parent !== this.rig.bones[bone]) this.attach(sling, bone);
       if (seated) sling.mesh.position.set(0, 0.11, 0.265 + belly * 0.5);
-      else sling.mesh.position.set(0.06, 0.07, 0.19 + belly);
+      else sling.mesh.position.set(0.06, 0.07, 0.17 + belly);
       sling.mesh.quaternion.copy(seated ? SLING_ON_LAP : SLING_WORN);
     } else if (outfit.bag === 'tote') {
       const bone = seated ? 'pelvis' : 'hand_L';
       if (tote.socket.parent !== this.rig.bones[bone]) this.attach(tote, bone);
-      // Swings from the handles, 0.28 above the canvas centre.
-      tote.hang.position.set(seated ? 0 : 0.05, seated ? 0.52 : -0.056, seated ? 0.27 + belly : 0.02);
-      tote.mesh.position.set(0, -0.28, 0);
-      if (seated) tote.mesh.quaternion.identity();
+      if (seated) {
+        // Lying back on the thighs, handles toward the hands.
+        tote.hang.position.set(0, 0.14, 0.29 + belly);
+        tote.mesh.position.set(0, 0, 0);
+        tote.mesh.quaternion.copy(TOTE_ON_LAP);
+      } else {
+        // Swings from the handles, 0.28 above the canvas centre.
+        tote.hang.position.set(0.05, -0.08, 0.02);
+        tote.mesh.position.set(0, -0.28, 0);
+      }
     }
   }
 
-  /** Keeps a hand-held prop at the hand but oriented in model space, whatever the wrist does. */
-  private hold(mount: Mount, hand: BoneName, orientation: THREE.Quaternion): void {
-    // `limbD` is the forearm's model-space delta, which the hand inherits.
-    mount.socket.quaternion
-      .copy(this.rig.template.bind[hand].quaternion)
-      .invert()
-      .multiply(inverse.copy(limbD).invert());
-    mount.mesh.quaternion.copy(orientation);
-    if (mount === this.props.phone) mount.mesh.position.set(0.045, 0.045, 0.075);
-    else if (mount === this.props.umbrella) mount.mesh.position.set(0.032, -0.02, 0.035);
+  /** A carried tote hangs straight down from the left hand, whatever the arm does. */
+  private hangTote(): void {
+    const { socket, mesh } = this.props.tote_bag;
+    socket.quaternion.copy(this.rig.template.bind.hand_L.quaternion).invert().multiply(inverse.copy(limbD).invert());
+    mesh.quaternion.copy(TOTE_AT_SIDE);
   }
 
   private solveArm(pose: Pose, upper: BoneName, lower: BoneName, hand: BoneName, index: 0 | 1, side: number): void {
