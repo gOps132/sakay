@@ -138,3 +138,54 @@ at shared corners) mixes top, bottom and hair regions. At run time `AssetLibrary
 shell as one cloth type, by an offset that depends on bind position alone. Never displace a
 commuter vertex along its normal, or by a per-face value such as its palette region: the
 copies move apart and the faces split.
+
+# 42E exterior library
+
+Design: `docs/adr/0001-42e-exteriors-pipeline.md`. Work list, triangle budgets and
+sizes: `assets/exteriors/queue.json`.
+
+## Build
+
+Author `assets/src/forma/exteriors/<tier>/<id>.forma`, where `<id>` and `<tier>`
+(`landmarks`, `kitbash` or `street`) come from the asset's batch in `queue.json`.
+The build writes `public/assets/exteriors/<tier>/<id>.glb`.
+
+```sh
+npm run build:assets -- --batch <batch-id> --previews  # one batch
+npm run build:assets -- --only exteriors               # every exterior
+npm run build:assets                                   # everything
+```
+
+A batch may be built before all its sources exist; the output lists what is
+missing. It is complete only when the count reads `3/3 sources` (or `4/4`).
+`--previews` renders `bakeoff/stage1_previews/exteriors_<batch-id or all>_lineup.png`,
+with each asset scaled to fill its own cell, in the order printed by the build.
+
+## Authoring
+
+- Forma is Z-up, in metres: `w` along X, `d` along Y, `h` along Z. The
+  road-facing front is **-Y** (glTF +Z after export). Ground is z = 0 and the
+  footprint is centred on x = y = 0. The build does not move or scale anything.
+- Every part needs `mat("<slot>", color=(r, g, b))`, with `color` in sRGB as usual
+  in Forma. `<slot>` is `wall`, `trim`, `roof`, `glass` or `signage`. Repeat a slot
+  name with another colour for more shades. Faces selected with `faces=` need a
+  `mat` for the rest of the part first.
+- Every part must pass Forma's strict (watertight) check.
+
+## Output
+
+One mesh, one primitive, one `mat_exterior` material, one untransformed node, no
+bones. `UVMap` is constant per triangle at the slot's centre in the table above
+(`wall` .1, `trim` .3, `roof` .5, `glass` .7, `signage` .9; v = .5). The embedded
+5×1 sRGB texture (nearest, no mipmaps) holds the brightest colour per channel of
+each slot; unused slots are white. Linear `COLOR_0` multiplies it, so texture ×
+`COLOR_0` is the authored colour and replacing a texel retints that slot.
+
+## Gate
+
+`assets/src/blender/verify.py` fails the build on: a `.glb` without a source (or
+the reverse), an id or tier that does not match `queue.json`, more than one mesh,
+primitive or material, a skin, an external URI, more than `maxTris` triangles,
+non-finite positions, no positive volume, a lowest point more than 0.05 m from
+the ground, or `w`, `d`, `h` or the footprint centre off by more than
+max(0.1 m, 5 %). It cannot check which way the front faces: look at the preview.

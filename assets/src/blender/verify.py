@@ -15,7 +15,42 @@ people = [root / "npc" / f"commuter_{s}.glb" for s in shapes]
 props = [root / "props" / f"footwear_{s}.glb" for s in shoes] + [
     root / "props" / f"prop_{s}.glb" for s in extras
 ]
-assert set(root.rglob("*.glb")) == set(people + props)
+exteriors = root / "exteriors"
+assert {f for f in root.rglob("*.glb") if exteriors not in f.parents} == set(
+    people + props
+)
+
+args = sys.argv[sys.argv.index("--") + 1 :]
+only_exteriors = "--only" in args or "--batch" in args
+batch = args[args.index("--batch") + 1] if "--batch" in args else None
+queue = json.loads(Path("assets/exteriors/queue.json").read_text())
+budgets = {
+    a["id"]: {**a, "tier": q["tier"], "batch": q["id"]}
+    for q in queue["batches"]
+    for a in q["assets"]
+}
+sources = Path("assets/src/forma/exteriors").resolve()
+authored = {f.relative_to(sources).with_suffix("") for f in sources.glob("*/*.forma")}
+shipped = {f.relative_to(exteriors).with_suffix("") for f in exteriors.rglob("*.glb")}
+if batch:
+    in_batch = lambda f: budgets.get(f.name, {}).get("batch") == batch
+    authored, shipped = set(filter(in_batch, authored)), set(filter(in_batch, shipped))
+assert authored == shipped, (
+    "exterior .forma sources and .glb files differ: "
+    f"unbuilt {sorted(map(str, authored - shipped))}, "
+    f"orphaned {sorted(map(str, shipped - authored))}"
+)
+exterior_files = [exteriors / f"{f}.glb" for f in sorted(shipped)]
+
+
+def accessor(g, blob, index):
+    a = g["accessors"][index]
+    view = g["bufferViews"][a["bufferView"]]
+    form = {5121: "B", 5123: "H", 5125: "I", 5126: "f"}[a["componentType"]]
+    form = "<%d%s" % ({"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]], form)
+    stride = view.get("byteStride", struct.calcsize(form))
+    start = view.get("byteOffset", 0) + a.get("byteOffset", 0)
+    return [struct.unpack_from(form, blob, start + i * stride) for i in range(a["count"])]
 
 
 def check(file):
@@ -63,14 +98,7 @@ def check(file):
 def seams(g, blob, file):
     """Flat shading repeats each corner per face; the copies must stay one surface."""
 
-    def read(index):
-        a = g["accessors"][index]
-        view = g["bufferViews"][a["bufferView"]]
-        form = {5121: "B", 5123: "H", 5125: "I", 5126: "f"}[a["componentType"]]
-        form = "<%d%s" % ({"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]], form)
-        stride = view.get("byteStride", struct.calcsize(form))
-        start = view.get("byteOffset", 0) + a.get("byteOffset", 0)
-        return [struct.unpack_from(form, blob, start + i * stride) for i in range(a["count"])]
+    read = lambda index: accessor(g, blob, index)
 
     primitive = g["meshes"][0]["primitives"][0]
     attributes = primitive["attributes"]
@@ -107,6 +135,73 @@ def seams(g, blob, file):
         cloth.setdefault(root(i), set()).update(regions & {1, 2, 3})
     # The runtime sways a whole shell as one cloth type.
     assert all(len(kinds) <= 1 for kinds in cloth.values()), (file, "mixed cloth shell")
+
+
+def check_exterior(file):
+    """Gate an exterior against its queue.json budget and bounds (glTF axes)."""
+    spec = budgets.get(file.stem)
+    assert spec and file.parent == exteriors / spec["tier"], (file, "not in queue.json")
+    data = file.read_bytes()
+    magic, version, total, size, chunk = struct.unpack_from("<4s3I4s", data)
+    assert (magic, version, total, chunk) == (b"glTF", 2, len(data), b"JSON"), file
+    g = json.loads(data[20 : 20 + size])
+    blob = data[28 + size :]
+    assert g["asset"]["version"] == "2.0" and len(g["meshes"]) == 1, file
+    assert [m["name"] for m in g["materials"]] == ["mat_exterior"], file
+    assert not g.get("skins") and not g.get("animations"), file
+    assert all("uri" not in x for x in g["buffers"] + g["images"]), (file, "external")
+    # Positions are only the runtime's positions if no node transforms them.
+    assert len(g["nodes"]) == 1, file
+    assert not {"matrix", "translation", "rotation", "scale"} & g["nodes"][0].keys()
+    assert len(g["meshes"][0]["primitives"]) == 1, file
+    p = g["meshes"][0]["primitives"][0]
+    a = p["attributes"]
+    assert p.get("mode", 4) == 4, file
+    assert {"POSITION", "NORMAL", "COLOR_0", "TEXCOORD_0"} <= a.keys(), file
+    assert not {"JOINTS_0", "WEIGHTS_0"} & a.keys(), file
+
+    pbr = g["materials"][0]["pbrMetallicRoughness"]
+    texture = g["textures"][pbr["baseColorTexture"]["index"]]
+    sampler = g["samplers"][texture["sampler"]]
+    assert sampler["minFilter"] == sampler["magFilter"] == 9728, (file, sampler)
+    view = g["bufferViews"][g["images"][texture["source"]]["bufferView"]]
+    offset = 28 + size + view.get("byteOffset", 0)
+    width, height, depth, _ = struct.unpack_from(">IIBB", data, offset + 16)
+    assert (width, height, depth) == (5, 1, 8), (file, "palette is not 5x1")
+
+    points = accessor(g, blob, a["POSITION"])
+    assert points and all(math.isfinite(x) for p_ in points for x in p_), (file, "NaN")
+    index = [i for (i,) in accessor(g, blob, p["indices"])]
+    tris = len(index) // 3
+    assert 0 < tris <= spec["maxTris"], (file, f"{tris} tris > {spec['maxTris']}")
+    uvs = accessor(g, blob, a["TEXCOORD_0"])
+    volume = 0.0
+    for i in range(0, len(index), 3):
+        corners = index[i : i + 3]
+        slots = {tuple(round(c, 4) for c in uvs[j]) for j in corners}
+        assert len(slots) == 1, (file, "triangle spans palette slots")
+        assert slots <= {(u, 0.5) for u in (0.1, 0.3, 0.5, 0.7, 0.9)}, (file, slots)
+        u, v, w = (Vector(points[j]) for j in corners)
+        volume += u.dot(v.cross(w)) / 6
+    assert volume > 1e-3, (file, "no volume or inside-out", volume)
+
+    low = [min(p_[i] for p_ in points) for i in range(3)]
+    high = [max(p_[i] for p_ in points) for i in range(3)]
+    slack = lambda metres: max(0.1, 0.05 * metres)
+    assert abs(low[1]) <= 0.05, (file, f"lowest point is y={low[1]:.3f}, not ground")
+    for axis, key in ((0, "w"), (1, "h"), (2, "d")):
+        extent = high[axis] - low[axis]
+        assert extent > 0.01 and abs(extent - spec[key]) <= slack(spec[key]), (
+            file,
+            f"{key} is {extent:.2f} m, queue.json says {spec[key]}",
+        )
+        if key != "h":
+            centre = (high[axis] + low[axis]) / 2
+            assert abs(centre) <= slack(spec[key]), (file, f"off-centre {key}: {centre:.2f}")
+    print(
+        f"| {file.stem} | {tris} | {len(points)} | 1 | 1 | 0 | {total / 1000:.3f} |",
+        flush=True,
+    )
 
 
 def load(file):
@@ -165,8 +260,13 @@ def seated(mesh, rig):
     print("Checked seated skin:", mesh.name, flush=True)
 
 
+if only_exteriors:
+    people, props = [], []
 for file in people + props:
     check(file)
+for file in exterior_files:
+    check_exterior(file)
+print(f"Checked exteriors: {len(exterior_files)}", flush=True)
 b.ops.wm.read_factory_settings(use_empty=True)
 for i, file in enumerate(people):
     for sitting in (False, True):
@@ -214,7 +314,7 @@ def studio(name, scale, center):
     b.ops.render.render(write_still=True)
 
 
-if "--previews" in sys.argv:
+if "--previews" in args and not only_exteriors:
     out.mkdir(parents=True, exist_ok=True)
     for z in [0.39, 1.68]:
         b.ops.mesh.primitive_cube_add(size=1, location=(0, 0, z))
@@ -241,3 +341,32 @@ if "--previews" in sys.argv:
             - sum(points, Vector()) * factor / 8
         )
     studio("props", 4.25, (0, 0, 0))
+
+
+if "--previews" in args and exterior_files:
+    out.mkdir(parents=True, exist_ok=True)
+    b.ops.wm.read_factory_settings(use_empty=True)
+    columns = math.ceil(math.sqrt(len(exterior_files)))
+    rows = math.ceil(len(exterior_files) / columns)
+    cell = 4.0 / columns
+    for i, file in enumerate(exterior_files):
+        mesh, _ = load(file)
+        # Turn to show the front and one side, then tip the roof toward the camera.
+        mesh.rotation_mode = "ZYX"
+        mesh.rotation_euler = (0.3, 0, 0.5)
+        b.context.view_layer.update()
+        points = [mesh.matrix_world @ Vector(p) for p in mesh.bound_box]
+        factor = 0.85 * cell / max(
+            max(p[a] for p in points) - min(p[a] for p in points) for a in (0, 2)
+        )
+        mesh.scale *= factor
+        slot = Vector(
+            (
+                (i % columns - (columns - 1) / 2) * cell,
+                0,
+                ((rows - 1) / 2 - i // columns) * cell,
+            )
+        )
+        mesh.location = slot - sum(points, Vector()) * factor / 8
+        print(f"Contact sheet cell {i + 1}: {file.stem}", flush=True)
+    studio(f"exteriors_{batch or 'all'}", 4.25, (0, 0, 0))

@@ -12,7 +12,7 @@ npm run dev        # http://localhost:5173
 npm run build      # type-check + production build into dist/
 npm run preview    # serve the build
 npm run bake:route # rebuild public/data/route42e.json (needs network)
-npm run build:assets # rebuild public/assets/*.glb (needs Blender 4.5; see assets/ASSET_CONTRACT.md)
+npm run build:assets # rebuild public/assets/**/*.glb (needs Blender 4.5; see assets/ASSET_CONTRACT.md)
 ```
 
 ## Controls
