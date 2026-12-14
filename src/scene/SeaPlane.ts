@@ -21,10 +21,14 @@ export interface SeaLook {
   haze: number;
 }
 
-const DEEP_GOLDEN = new THREE.Color('#0c3345');
-const DEEP_RAINY = new THREE.Color('#142533');
-const DEEP_NIGHT = new THREE.Color('#040a16');
+const DEEP_GOLDEN = new THREE.Color('#094d8c');
+const SHALLOW_GOLDEN = new THREE.Color('#188eb5');
+const DEEP_RAINY = new THREE.Color('#0f4470');
+const SHALLOW_RAINY = new THREE.Color('#227096');
+const DEEP_NIGHT = new THREE.Color('#062148');
+const SHALLOW_NIGHT = new THREE.Color('#104173');
 const scratchDeep = new THREE.Color();
+const scratchShallow = new THREE.Color();
 
 /**
  * Cebu Strait & Mactan Channel ocean plane + real OSM coastline landmass & seawall embankment.
@@ -97,9 +101,11 @@ export class SeaPlane {
     u.uRain!.value = look.rain;
     u.uHaze!.value = look.haze;
 
-    // Blend deep tropical water colour smoothly with mood (golden / rainy / night).
+    // Blend deep & coastal Cebu Strait blues smoothly with mood (golden / rainy / night).
     scratchDeep.copy(DEEP_GOLDEN).lerp(DEEP_RAINY, look.rain).lerp(DEEP_NIGHT, look.streetlight);
+    scratchShallow.copy(SHALLOW_GOLDEN).lerp(SHALLOW_RAINY, look.rain).lerp(SHALLOW_NIGHT, look.streetlight);
     (u.uDeepColor!.value as THREE.Color).copy(scratchDeep);
+    (u.uShallowColor!.value as THREE.Color).copy(scratchShallow);
   }
 
   dispose(): void {

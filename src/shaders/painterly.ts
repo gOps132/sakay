@@ -135,7 +135,25 @@ export const MonetStrokesShader = {
      */
     vec3 monetColor(vec3 col, float classId, vec3 rnd, bool isFine, float colorRichness) {
       vec3 hsv = rgb2hsv(col);
-      float classScale = isClass(classId, 0.8) ? 0.28 : (isClass(classId, 0.1) ? 1.15 : (isClass(classId, 0.4) ? 1.05 : 1.0));
+      if (isClass(classId, 0.1)) {
+        // Water (Monet Impression, Sunrise / Argenteuil): keep rich cobalt-cerulean saturation pure
+        // in troughs while letting warm gold/silver specular dashes pop cleanly without muddy orange-on-blue mixing.
+        float s = (isFine ? 0.65 : 1.0) * colorRichness;
+        float lum = dot(col, LUMA);
+        // Subtle blue-turquoise hue vibration across adjacent wave dashes (never opposite-wheel muddy brown).
+        float hueNudge = (rnd.x - 0.5) * 0.045 * s * smoothstep(0.08, 0.30, hsv.y);
+        float satBoost = mix(1.06, 1.18, smoothstep(0.08, 0.45, hsv.y) * (1.0 - smoothstep(0.55, 0.85, lum)));
+        vec3 vib = hsv2rgb(vec3(fract(hsv.x + hueNudge), clamp(hsv.y * satBoost, 0.0, 0.96), hsv.z));
+        // Deepen troughs toward Prussian cobalt; lift sunlit/moonlit crests crisply.
+        vec3 troughTint = vec3(0.88, 0.95, 1.10);
+        vec3 crestTint = vec3(1.06, 1.04, 0.99);
+        float crestAmt = smoothstep(0.24, 0.62, lum + (rnd.y - 0.5) * 0.14);
+        vib *= mix(troughTint, crestTint, crestAmt);
+        float valShift = (rnd.z - 0.5) * 0.14 * s;
+        return clamp(vib * (1.0 + valShift), 0.0, 1.0);
+      }
+
+      float classScale = isClass(classId, 0.8) ? 0.28 : (isClass(classId, 0.4) ? 1.05 : 1.0);
       float fineScale = isFine ? 0.65 : 1.0;
       float scale = classScale * fineScale * colorRichness;
 
@@ -188,13 +206,11 @@ export const MonetStrokesShader = {
       }
 
       if (isClass(classId, 0.1)) {
-        // Water (Monet Impression, Sunrise / Water Lilies): horizontal curved wave & reflection strokes,
-        // subtly catching vertical light-shimmer ribbons on bright sun/city reflections.
-        float waveTilt = 0.075 * sin(cellId.x * 0.31 + cellId.y * 0.53) + 0.04 * (rnd.y - 0.5);
+        // Water (Monet Impression, Sunrise / Regatta at Argenteuil): crisp horizontal rolling wave dashes
+        // with gentle swell curvature so blue troughs and sunlit crests read as layered painted ribbons.
+        float waveTilt = 0.055 * sin(cellId.x * 0.27 + cellId.y * 0.62) + 0.025 * (rnd.y - 0.5);
         vec2 horiz = normalize(vec2(1.0, waveTilt));
-        float reflVert = smoothstep(0.62, 0.92, isoConf) * step(0.80, rnd.z);
-        vec2 t = mix(nematic(horiz), nematic(vec2(0.0, 1.0)), reflVert * 0.55);
-        return nematicAngle(t) + (rnd.x - 0.5) * 0.12;
+        return nematicAngle(nematic(horiz)) + (rnd.x - 0.5) * 0.075;
       }
 
       vec2 nxy = packedNormal * 2.0 - 1.0;
@@ -304,16 +320,16 @@ export const MonetStrokesShader = {
         softness = 0.17;
         impastoW = 1.28;
       } else if (isClass(classId, 0.1)) {
-        // Water: rhythmic horizontal Impressionist wave & reflection dabs.
-        halfLen = mix(0.88, 1.14, rnd.y);
-        halfWid = mix(0.24, 0.38, rnd.z);
-        waveAmp = 0.095;
-        waveFreq = 2.8;
-        dryness = 0.28;
-        corner = 0.20;
-        softness = 0.14;
-        impastoW = 0.94;
-        bristleFreq = mix(4.2, 6.0, rnd.z);
+        // Water: elongated horizontal Monet wave-dash & reflection ribbon strokes.
+        halfLen = mix(0.96, 1.15, rnd.y);
+        halfWid = mix(0.24, 0.36, rnd.z);
+        waveAmp = 0.08;
+        waveFreq = 2.9;
+        dryness = 0.22;
+        corner = 0.18;
+        softness = 0.13;
+        impastoW = 0.96;
+        bristleFreq = mix(4.5, 6.4, rnd.z);
       } else if (isClass(classId, 0.2)) {
         // City: bold architectural / perspective / foliage strokes.
         halfLen = mix(0.72, 1.12, rnd.y);
@@ -820,8 +836,8 @@ export const MonetStrokesShader = {
             // Cabin fixtures & frames on edges; keep broad flat walls/ceiling calm & architectural.
             need = smoothstep(0.11, 0.28, edgeStrength) * 0.88;
           } else if (isClass(sem.a, 0.1)) {
-            // Water reflection shimmer dabs along bright sun/moon/city glitter edges.
-            need = smoothstep(0.08, 0.26, edgeStrength) * 0.78;
+            // Water: crisp fine Monet wave-crest highlights, whitecaps & specular glitter dashes.
+            need = smoothstep(0.04, 0.18, edgeStrength) * 0.88;
           } else {
             // City windows/signs on strong edges only, preserving chunky Layer 1 rooflines.
             need = smoothstep(0.16, 0.36, edgeStrength) * 0.70;
