@@ -13,6 +13,8 @@ import {
   buildStepTrim,
   buildWheelWells,
   buildWindowFittings,
+  paintCardReader,
+  paintSignboard,
   ribbedFloor,
   type Kit,
 } from './interior/CabinFixtures';
@@ -51,6 +53,7 @@ export class JeepInterior {
   private charm!: THREE.Group;
   private wheel!: THREE.Object3D;
   private signMaterial!: THREE.MeshStandardMaterial;
+  private cardReaderTexture!: THREE.CanvasTexture;
   private readonly charmSwing = new Spring2(1.3, 0.06);
 
   private readonly shell = createRimMaterial({ color: '#d9d2c4', roughness: 0.65 }, 0.25);
@@ -77,9 +80,17 @@ export class JeepInterior {
     this.buildDoor();
     this.buildCab();
     this.signMaterial = buildSignboard(this.group, kit);
-    buildCardReader(this.group, kit);
+    this.cardReaderTexture = buildCardReader(this.group, kit);
     buildFareBox(this.group, kit);
     this.group.userData.semanticClass = 'cabin';
+  }
+
+  /** Repaints the overhead cabin signboard & card-reader LCD in place for the active route. */
+  setRouteSign(code: string, name: string): void {
+    if (this.signMaterial.map instanceof THREE.CanvasTexture) {
+      paintSignboard(this.signMaterial.map, code, name);
+    }
+    paintCardReader(this.cardReaderTexture, code);
   }
 
   dispose(): void {

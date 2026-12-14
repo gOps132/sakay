@@ -5,13 +5,13 @@ import { SWAY_PARS, SWAY_VERTEX, type AssetLibrary } from './AssetLibrary';
  * What an object is, read from `userData.semanticClass` and inherited by its children.
  * Untagged objects count as city.
  */
-export type SemanticClass = 'city' | 'cabin' | 'prop' | 'commuter' | 'skip';
+export type SemanticClass = 'water' | 'city' | 'cabin' | 'prop' | 'commuter' | 'skip';
 
 /** Linear depth is stored as metres over this range; sky is 1. */
 const DEPTH_RANGE = 90;
-/** Alpha channel values; sky is 0, and the commuter shader splits out skin (.8) and hair (1). */
-const CLASS_ID = { city: 0.2, cabin: 0.4, prop: 0.6, commuter: 0.6 } as const;
-const CLASS_INDEX = { city: 0, cabin: 1, prop: 2, commuter: 3 } as const;
+/** Alpha channel values; sky is 0, water is 0.1, city is 0.2, cabin 0.4, cloth/prop 0.6, skin 0.8, hair 1. */
+const CLASS_ID = { water: 0.1, city: 0.2, cabin: 0.4, prop: 0.6, commuter: 0.6 } as const;
+const CLASS_INDEX = { water: 0, city: 1, cabin: 2, prop: 3, commuter: 4 } as const;
 
 /** One material per program shape, so no object ever forces three.js to switch programs. */
 const enum Shape {

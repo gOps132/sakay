@@ -1,4 +1,4 @@
-import { createRoutePose, type Route42E, type RoutePose } from '../route/Route42E';
+import { createRoutePose, type ActiveRoute, type RoutePose } from '../route/CebuRouteEngine';
 import { Spring, clamp, damp, randRange } from './Spring';
 
 export type RideState = 'CRUISING' | 'SLOWING_FOR_STOP' | 'STOPPED_DOOR_OPEN' | 'ACCELERATING';
@@ -82,12 +82,23 @@ export class JeepPhysics {
     warp: [],
   };
 
+  private route: ActiveRoute;
+
   constructor(
     private readonly tuning: JeepTuning,
-    private readonly route: Route42E,
+    route: ActiveRoute,
+    startS = 0,
   ) {
-    route.pose(0, this.pose);
+    this.route = route;
+    this.s = route.wrap(startS);
+    route.pose(this.s, this.pose);
     this.speed = Math.min(tuning.cruiseSpeed / 3.6, this.cornerLimit());
+  }
+
+  /** Switches to a new Cebu route cleanly without physical jolts. */
+  setRoute(route: ActiveRoute, startS: number): void {
+    this.route = route;
+    this.jumpTo(startS);
   }
 
   get speedKmh(): number {
@@ -258,7 +269,9 @@ export class JeepPhysics {
     const idle = Math.sin(this.time * 62) * 0.00022;
 
     this.heaveSpring.step(dt, surface + idle);
-    this.pitchSpring.step(dt, this.accelLong * 0.0085);
+    // Gentle road-grade pitch feel while climbing and descending elevated bridge arches.
+    const gradePitch = clamp(this.pose.slope * 0.42, -0.055, 0.055);
+    this.pitchSpring.step(dt, this.accelLong * 0.0085 + gradePitch);
     this.rollSpring.step(dt, -this.lateral * 0.019 + surface * 0.6);
 
     if (moving < 0.15) return;

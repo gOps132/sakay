@@ -1,9 +1,9 @@
 import type { SoundEngine } from '../audio/SoundEngine';
-import type { Direction, Route42E, RoutePose } from '../route/Route42E';
+import type { ActiveRoute, CebuCoast, CebuRouteEntry, RoutePose } from '../route/CebuRouteEngine';
 import { MOODS, type Atmosphere, type LabSettings, type MoodId } from '../scene/Atmosphere';
-import { MiniMap } from './MiniMap';
 import { PAINT_DEFAULTS, type PainterlySettings } from '../shaders/painterly';
 import { PerfHud, type PerfSnapshot } from './PerfHud';
+import { RouteMap } from './RouteMap';
 
 export interface HudActions {
   setMood(mood: MoodId): void;
@@ -12,19 +12,19 @@ export interface HudActions {
   setAnalog(enabled: boolean): void;
   painterly: Readonly<PainterlySettings>;
   setPainterly(values: Partial<PainterlySettings>): void;
+  selectRoute(code: string, fraction?: number): void;
   jumpTo(s: number): void;
   readPerf(): PerfSnapshot;
   targetFps(): number;
   setTargetFps(fps: number): void;
+  traffic(): number;
+  setTraffic(value: number): void;
+  crowd(): number;
+  setCrowd(value: number): void;
 }
 
 const IDLE_MS = 3500;
-
-/** Render caps offered in the Lab. */
 const FPS_CHOICES = [24, 30, 60];
-
-const HEADED: Record<Direction, string> = { talisay: 'to Talisay', itpark: 'to IT Park' };
-
 const MOOD_LABELS: Record<MoodId, string> = { golden: 'Golden Hour', rainy: 'Rainy Dusk', night: 'Night' };
 
 const SLIDERS: { key: keyof LabSettings; label: string; min: number; max: number; step: number; unit?: string }[] = [
@@ -39,7 +39,7 @@ const SLIDERS: { key: keyof LabSettings; label: string; min: number; max: number
   { key: 'suspensionSway', label: 'Suspension Sway', min: 0, max: 2.5, step: 0.05 },
 ];
 
-/** Corner controls that get out of the way, plus the Atmosphere Lab drawer. */
+/** Corner controls that get out of the way, plus the Cebu Route Map and Atmosphere Lab drawer. */
 export class Hud {
   private idleTimer = 0;
   private toastTimer = 0;
@@ -47,7 +47,8 @@ export class Hud {
   private analog = true;
   private labOpen = false;
   private leg = -1;
-  private readonly map: MiniMap;
+  private route: ActiveRoute;
+  private readonly map: RouteMap;
   private readonly perf = new PerfHud();
   private readonly abort = new AbortController();
 
@@ -56,16 +57,32 @@ export class Hud {
     private readonly atmosphere: Atmosphere,
     private readonly sound: SoundEngine,
     private readonly actions: HudActions,
-    private readonly route: Route42E,
+    coast: CebuCoast,
+    routes: readonly CebuRouteEntry[],
+    route: ActiveRoute,
   ) {
+    this.route = route;
     root.innerHTML = template(route);
-    this.map = new MiniMap(route);
+    this.map = new RouteMap(coast, routes, route, {
+      onSelectRoute: (code) => this.actions.selectRoute(code),
+      onJumpTo: (s) => {
+        this.actions.jumpTo(s);
+        this.toast(`Jumped along ${this.route.code}`);
+      },
+      onVisibilityChange: (visible) => {
+        for (const button of this.root.querySelectorAll('[data-action="map"]')) {
+          button.setAttribute('aria-pressed', String(visible));
+        }
+        this.wake();
+      },
+    });
     root.append(this.map.element, this.perf.element);
     this.bind();
     this.syncMood();
     this.syncFps();
     this.syncPainterly();
     this.syncSliders();
+    this.syncTrafficCrowd();
     this.syncAudio();
     this.wake();
     sound.onTrack = (name) => this.toast(`♪ ${name}`);
@@ -77,7 +94,23 @@ export class Hud {
     this.perf.frame(this.actions.readPerf);
   }
 
-  /** Marks the render cap in force; none of the buttons when uncapped. */
+  /** Syncs HUD & RouteMap when the active Cebu route changes. */
+  setRoute(route: ActiveRoute): void {
+    this.route = route;
+    this.leg = -1;
+    this.map.setActiveRoute(route);
+    this.q('.route-heading').textContent = `Route ${route.code}`;
+    this.q<HTMLSelectElement>('select[data-route]').innerHTML = routeOptions(route);
+    this.q('.route-leg').textContent = `${route.code} · ${route.name}`;
+    this.q('.route-dir').textContent = route.coastal ? 'Coastal' : 'Cebu';
+  }
+
+  toggleMap(force?: boolean): boolean {
+    const visible = this.map.toggle(force);
+    this.wake();
+    return visible;
+  }
+
   syncFps(): void {
     const cap = this.actions.targetFps();
     for (const button of this.root.querySelectorAll<HTMLButtonElement>('button[data-fps]')) {
@@ -89,6 +122,19 @@ export class Hud {
     for (const input of this.root.querySelectorAll<HTMLInputElement>('input[data-paint]')) {
       input.value = String(this.actions.painterly[input.dataset.paint as keyof PainterlySettings]);
       this.syncOutput(input);
+    }
+  }
+
+  syncTrafficCrowd(): void {
+    const traffic = this.root.querySelector<HTMLInputElement>('input[data-life="traffic"]');
+    if (traffic) {
+      traffic.value = String(this.actions.traffic());
+      this.syncOutput(traffic);
+    }
+    const crowd = this.root.querySelector<HTMLInputElement>('input[data-life="crowd"]');
+    if (crowd) {
+      crowd.value = String(this.actions.crowd());
+      this.syncOutput(crowd);
     }
   }
 
@@ -104,12 +150,13 @@ export class Hud {
   /** Where along the loop the jeep is; cheap enough to call every frame. */
   setRoutePosition(s: number, pose: RoutePose): void {
     const { from, to } = this.route.between(s);
-    this.map.update(pose, to);
-    const index = this.route.landmarks.indexOf(from);
+    this.map.update(pose);
+    const index = this.route.stops.indexOf(from);
     if (index === this.leg) return;
     this.leg = index;
-    this.q('.route-leg').textContent = `42E · ${from.short} → ${to.short}`;
-    this.q('.route-dir').textContent = HEADED[this.route.directionAt(from.s)];
+    const legLabel = from === to ? this.route.name : `${from.short} → ${to.short}`;
+    this.q('.route-leg').textContent = `${this.route.code} · ${legLabel}`;
+    this.q('.route-dir').textContent = this.route.coastal ? 'Coastal' : 'Cebu';
     const select = this.q<HTMLSelectElement>('select[data-route]');
     if (document.activeElement !== select) select.value = from.id;
   }
@@ -124,6 +171,7 @@ export class Hud {
 
   dispose(): void {
     this.abort.abort();
+    this.map.dispose();
     window.clearTimeout(this.idleTimer);
     window.clearTimeout(this.toastTimer);
     this.root.innerHTML = '';
@@ -145,7 +193,7 @@ export class Hud {
   private sleep = (): void => {
     const hovered = this.root.querySelector('.panel:hover') !== null;
     const keyboard = this.root.querySelector(':focus-visible') !== null;
-    if (this.labOpen || hovered || keyboard) {
+    if (this.labOpen || this.map.visible || hovered || keyboard) {
       this.idleTimer = window.setTimeout(this.sleep, IDLE_MS);
       return;
     }
@@ -207,10 +255,12 @@ export class Hud {
           case 'reset':
             this.atmosphere.reset();
             this.actions.setPainterly(PAINT_DEFAULTS);
+            this.actions.setTraffic(1);
+            this.actions.setCrowd(1);
             this.syncSliders();
+            this.syncTrafficCrowd();
             break;
         }
-        // Mouse clicks shouldn't leave a button focused (and hold the HUD open).
         if (event.detail > 0) button.blur();
       },
       { signal },
@@ -225,8 +275,16 @@ export class Hud {
           this.atmosphere.set(key, Number(input.value));
           this.syncOutput(input);
         }
-        const volume = input.dataset.volume;
         if (input.dataset.paint) this.actions.setPainterly({ [input.dataset.paint]: Number(input.value) });
+        if (input.dataset.life === 'traffic') {
+          this.actions.setTraffic(Number(input.value));
+          this.syncOutput(input);
+        }
+        if (input.dataset.life === 'crowd') {
+          this.actions.setCrowd(Number(input.value));
+          this.syncOutput(input);
+        }
+        const volume = input.dataset.volume;
         if (volume === 'master' || volume === 'ambience') {
           this.sound.settings[volume] = Number(input.value);
           this.sound.applySettings();
@@ -240,7 +298,7 @@ export class Hud {
     select.addEventListener(
       'change',
       () => {
-        this.jump(this.route.landmarks.findIndex((m) => m.id === select.value));
+        this.jump(this.route.stops.findIndex((m) => m.id === select.value));
         select.blur();
       },
       { signal },
@@ -260,13 +318,15 @@ export class Hud {
       'keydown',
       (event) => {
         if (event.metaKey || event.ctrlKey || event.altKey) return;
-        // Type-ahead in the landmark list belongs to the list.
         if (event.target instanceof HTMLSelectElement) return;
+        if (event.target instanceof HTMLInputElement && event.target.type !== 'range') {
+          if (event.code === 'Escape' && this.map.visible) this.toggleMap(false);
+          return;
+        }
         const onButton = event.target instanceof HTMLButtonElement;
         switch (event.code) {
           case 'Space':
-            // A focused button keeps its native Space behaviour.
-            if (onButton) return;
+            if (onButton || this.map.visible) return;
             event.preventDefault();
             if (!event.repeat) this.actions.lugar();
             break;
@@ -283,7 +343,8 @@ export class Hud {
             this.actions.recenter();
             break;
           case 'Escape':
-            if (this.labOpen) this.toggleLab();
+            if (this.map.visible) this.toggleMap(false);
+            else if (this.labOpen) this.toggleLab();
             break;
           case 'Digit1':
             this.chooseMood('golden');
@@ -361,35 +422,28 @@ export class Hud {
     this.wake();
   }
 
-  private toggleMap(): void {
-    const visible = this.map.toggle();
-    for (const button of this.root.querySelectorAll('[data-action="map"]')) {
-      button.setAttribute('aria-pressed', String(visible));
-    }
-    this.wake();
-  }
-
   private togglePerf(): void {
     this.q('[data-action="perf"]').setAttribute('aria-pressed', String(this.perf.toggle()));
   }
 
   private step(by: number): void {
-    const count = this.route.landmarks.length;
-    this.jump((this.leg + by + count) % count);
+    const count = this.route.stops.length;
+    if (count === 0) return;
+    this.jump((Math.max(0, this.leg) + by + count) % count);
   }
 
   private jump(index: number): void {
-    const mark = this.route.landmarks[index];
+    const mark = this.route.stops[index];
     if (!mark) return;
-    // Arrive a few metres short, so the landmark is just coming alongside.
     this.actions.jumpTo(mark.s < 12 ? mark.s : mark.s - 11);
-    this.toast(`${mark.name} · ${HEADED[mark.dir]}`);
+    this.toast(`${this.route.code} · ${mark.name}`);
   }
 
-  private syncMood(): void {
+  syncMood(): void {
     for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-mood]')) {
       button.setAttribute('aria-pressed', String(button.dataset.mood === this.atmosphere.mood));
     }
+    this.syncSliders();
   }
 
   private syncSliders(): void {
@@ -428,18 +482,13 @@ function dateStamp(date: Date): string {
   return `${two(date.getMonth() + 1)} ${two(date.getDate())} ${two(date.getFullYear() % 100)}`;
 }
 
-function routeOptions(route: Route42E): string {
-  const group = (dir: Direction, label: string) => {
-    const options = route.landmarks
-      .filter((mark) => mark.dir === dir)
-      .map((mark) => `<option value="${mark.id}">${mark.name}</option>`)
-      .join('');
-    return `<optgroup label="${label}">${options}</optgroup>`;
-  };
-  return group('talisay', 'Outbound · to Talisay') + group('itpark', 'Return · to IT Park');
+function routeOptions(route: ActiveRoute): string {
+  return route.stops
+    .map((mark) => `<option value="${mark.id}">${mark.name}</option>`)
+    .join('');
 }
 
-function template(route: Route42E): string {
+function template(route: ActiveRoute): string {
   const moods = (Object.keys(MOOD_LABELS) as MoodId[])
     .map((id) => `<button type="button" data-mood="${id}">${MOOD_LABELS[id]}</button>`)
     .join('');
@@ -453,14 +502,16 @@ function template(route: Route42E): string {
     <div class="toast" role="status" aria-live="polite"></div>
 
     <header class="panel corner top-left">
-      <span class="wordmark">sakay</span>
-      <span class="route-leg"></span>
-      <span class="route-dir"></span>
+      <button type="button" class="route-pill-btn" data-action="map" aria-pressed="false" title="Choose any of 53 Cebu routes (M)">
+        <span class="wordmark">sakay</span>
+        <span class="route-leg">${route.code} · ${route.name}</span>
+        <span class="route-dir">${route.coastal ? 'Coastal' : 'Cebu'}</span>
+      </button>
       <span class="ride-status"></span>
     </header>
 
     <div class="panel corner top-right group">
-      <button type="button" data-action="map" aria-pressed="false" title="Route map (M)">Map <kbd>M</kbd></button>
+      <button type="button" data-action="map" aria-pressed="false" title="Cebu 53-route map (M)">Routes <kbd>M</kbd></button>
       <button type="button" data-action="analog" aria-pressed="true" title="Grain, vignette and date stamp">Analog</button>
       <button type="button" data-action="lab" aria-pressed="false" title="Atmosphere Lab (L)">Lab <kbd>L</kbd></button>
     </div>
@@ -482,13 +533,16 @@ function template(route: Route42E): string {
         <h2>Atmosphere Lab</h2>
         <button type="button" data-action="lab" aria-label="Close">✕</button>
       </div>
-      <h3>Route 42E</h3>
-      <select data-route aria-label="Jump to landmark">${routeOptions(route)}</select>
+      <h3 class="route-heading">Route ${route.code}</h3>
+      <select data-route aria-label="Jump to stop">${routeOptions(route)}</select>
       <div class="route-row">
         <button type="button" data-action="prev">‹ Previous</button>
-        <button type="button" data-action="map" aria-pressed="false">Map</button>
+        <button type="button" data-action="map" aria-pressed="false">53 Routes</button>
         <button type="button" data-action="next">Next ›</button>
       </div>
+      <h3>Street &amp; Cabin</h3>
+      ${slider('Traffic Density', 'data-life="traffic" min="0" max="2" step="0.05"')}
+      ${slider('Passenger Flow', 'data-life="crowd" min="0" max="2" step="0.05"')}
       <h3>Frame rate</h3>
       <div class="route-row" role="group" aria-label="Frame rate cap">
         ${FPS_CHOICES.map((fps) => `<button type="button" data-fps="${fps}" aria-pressed="false">${fps} fps</button>`).join('')}
@@ -504,8 +558,8 @@ function template(route: Route42E): string {
       ${slider('Ambience Volume', 'data-volume="ambience" min="0" max="1" step="0.01"')}
       <button type="button" class="reset" data-action="reset">Reset</button>
       <button type="button" class="perf-toggle" data-action="perf" aria-pressed="false" title="Performance counters (P)">Perf <kbd>P</kbd></button>
-      <p class="hint">Drag to look · double-click or R to re-centre · 1 2 3 moods · M map · P perf</p>
-      <p class="hint">${route.data.meta.attribution}</p>
+      <p class="hint">Drag to look · double-click or R to re-centre · 1 2 3 moods · M routes · P perf</p>
+      <p class="hint">${route.attribution}</p>
     </aside>
 
     <div class="drop-overlay" aria-hidden="true"><span>Drop to play your music</span></div>

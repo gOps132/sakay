@@ -3,14 +3,16 @@
 ## Project overview
 
 **sakay** is a calm, first-person ride on a Cebu modern jeepney (Class 2 PUV). The player sits
-inside a Mango Jeep on the **42E** loop, from Cebu IT Park to Talisay City College and back
-(32.8 km, 1:1). The cabin stays still in world space while the street moves around it, and
-the riders, straps and seated camera react to ride physics.
+inside a Mango Jeep and can pick **any of the 53 real Cebu jeepney routes** on an interactive
+Metro Cebu map, defaulting to **`01Kx` (SM Seaside – Urgello – Parkmall)** starting along the
+SRP coastal seafront facing the Cebu Strait. The cabin stays still in world space while the
+street, vague poetic building impressions, coastline and Fresnel ocean move around it, and the
+riders, straps and seated camera react to ride physics.
 
 Stack: raw Three.js (`three` 0.187), TypeScript (strict), Vite. Every shape, texture and sound
-is generated in code, except the commuters, their props and the 42E exterior library, which are
-reproducible offline-built `.glb` files (`public/assets/`). The only data file is the offline-baked route
-(`public/data/route42e.json`).
+is generated in code, except the 16 commuters and their props, which are reproducible
+offline-built `.glb` files (`public/assets/{npc,props}/`). Offline data files live in
+`public/data/` (`cebu-routes.json`, `cebu-coast.json`, `cebu-starter-01kx.json`).
 
 ## Commands
 
@@ -19,8 +21,8 @@ npm install
 npm run dev          # Vite dev server, http://localhost:5173
 npx tsc --noEmit     # type-check only (run before every commit)
 npm run build        # type-check + production build into dist/
-npm run perf:soak    # 60+ min soak, GPU leak check and frame-rate gate (headless Chrome)
-npm run bake:route   # rebuild the route data (needs network; Overpass/OSRM)
+npm run perf:soak    # 60+ min soak, route-switch leak check and frame-rate gate (headless Chrome)
+npm run bake:cebu    # rebuild Cebu routes, coastline & starter corridors (needs network)
 npm run build:assets # rebuild and verify public/assets/**/*.glb (needs Blender 4.5 + Forma)
 ```
 
@@ -33,18 +35,22 @@ in a browser. In development, the running app is exposed as `window.__sakay`.
 src/
   main.ts, App.ts        entry point and wiring
   engine/                Engine (fixed timestep), Spring, JeepPhysics (ride state machine)
-  route/Route42E         the baked loop: poses, curvature, landmarks
+  route/                 CebuRouteEngine (53-route loop & coastline), CorridorFetcher (cached OSRM/Overpass)
   scene/                 JeepInterior, AssetLibrary, Figure + Passengers, CityStreamer + city/,
-                         StreetLife, Atmosphere, PostFX, HalfResPass
-  shaders/               halation, scatter, streaks, analog finish, window film, sky, dust
+                         SeaPlane (Fresnel ocean, real landmass & seawall), StreetLife,
+                         Atmosphere, PostFX, HalfResPass, SemanticPass, PaintPass
+  shaders/               sea (Fresnel gradient waves), sky (multi-stop horizon & distant ridges),
+                         painterly (Monet strokes incl. horizontal water strokes), halation,
+                         scatter, streaks, finish, windows, dust
   camera/SeatedCamera    seated point of view
   audio/                 SoundEngine, LofiSynth
-  ui/                    Hud, MiniMap, PerfHud
-scripts/bake-42e.mjs     offline route bake (writes public/data/route42e.json)
+  ui/                    Hud, RouteMap (53-route interactive Cebu picker), PerfHud
+scripts/bake-cebu.mjs    offline 53-route catalog, coastline & starter corridor bake
 scripts/perf-soak.mjs    perf and leak gate (`npm run perf:soak`)
 scripts/build-assets.mjs commuter and prop asset build (`npm run build:assets`)
-assets/                  asset sources (`src/blender`, `src/forma`) and ASSET_CONTRACT.md
-public/assets/           built `.glb` files (npc/, props/, exteriors/); committed, never edited by hand
+assets/                  commuter/prop sources (`src/blender`, `src/forma`) and ASSET_CONTRACT.md
+public/assets/           built `.glb` files (npc/, props/); committed, never edited by hand
+public/data/             cebu-routes.json, cebu-coast.json, cebu-starter-01kx.json
 ```
 
 Cabin axes: `+X` is the kerb (door) side, `-Z` is forward.
@@ -53,37 +59,33 @@ Cabin axes: `+X` is the kerb (door) side, `-Z` is forward.
 
 - **Stack**: raw Three.js with TypeScript and Vite. Do not add a framework, a scene-graph
   wrapper, or a physics engine. Add a dependency only with a clear reason.
-- **Offline data only**: the app makes no network calls at run time. Route and map data come
-  from `scripts/bake-42e.mjs`, which caches downloads in `scripts/.cache`. Do not fetch
-  OSM, Overpass, OSRM or any other service from the client.
-- **Procedural assets**: geometry, textures and audio are generated in code. The approved
-  exceptions are the commuter and exterior libraries: `.glb` files built reproducibly and offline
-  by the Blender (`bpy`) + Forma (`forma-3d`) pipeline (`assets/src/` -> `public/assets/`,
-  `npm run build:assets`). Change the source and rebuild; follow `assets/ASSET_CONTRACT.md`.
+- **Offline-first data with optional cached streaming**: the app boots 100% instantly offline
+  from `public/data/{cebu-routes,cebu-coast,cebu-starter-01kx}.json`. When switching to
+  non-starter routes online, `CorridorFetcher` politely refines roads via OSRM and fetches
+  rolling OSM building tiles via Overpass, caching results in `IndexedDB` + memory, and falls
+  back seamlessly to procedural coastal/urban impressions whenever offline or rate-limited.
+- **Procedural assets & commuter library**: geometry, textures and audio are generated in code.
+  The approved binary assets are the 16 commuter and prop `.glb` files built reproducibly
+  offline by the Blender (`bpy`) + Forma (`forma-3d`) pipeline (`assets/src/` -> `public/assets/`,
+  `npm run build:assets`). Follow `assets/ASSET_CONTRACT.md`.
   - **Mesh budget**: one glTF mesh and one primitive per file, so a commuter body is one draw
     call; at most 3k triangles per commuter and about 1.6k per prop. The only texture is each
     commuter's embedded 5×1 palette preview, which the runtime replaces.
-  - **No runtime network**: `AssetLibrary` loads the files once from the app's own origin.
   - **GPU disposal**: `AssetLibrary` frees the shared geometry, the prop material and every
     rider slot's palette material and its `DataTexture` (disposing a material does not free its
     map). `Figure` slots are pooled and free only their skeletons; recolour a slot by
     rewriting its palette, never by making a new texture.
-  - **Exterior library** (owner-approved, `docs/adr/0001-42e-exteriors-pipeline.md`):
-    `assets/src/forma/exteriors/<tier>/<id>.forma` ->
-    `public/assets/exteriors/{landmarks,kitbash,street}/<id>.glb`. One mesh, one primitive and
-    one material (`mat_exterior`) per file, within the triangle budget and bounds in
-    `assets/exteriors/queue.json`; its only texture is the embedded 5×1 palette. Same rules as
-    above: built offline, loaded from the app's own origin, never fetched from elsewhere. The
-    runtime code that loads one must dispose its geometry, material and palette texture.
-  - Do not add other binary models or image assets unless explicitly approved.
+  - **No bespoke exterior landmark GLBs**: buildings are lightweight instanced impressions
+    with soft Fresnel/rim tinting and warm window glow — never heavy bespoke landmark models.
 - **Streaming discipline**: the city loads and unloads through a strict corridor window
   around the jeep (`CityStreamer`). Nothing outside the window stays in the scene graph.
 - **Frustum culling**: instanced meshes need correct bounding spheres per spatial bucket so
   Three.js frustum culling works. Seated blind-spot culling behind the player's bench is
   also expected.
 - **GPU disposal**: when geometry, materials, textures or render targets leave the scene,
-  dispose them explicitly. `renderer.info.memory` must stay flat over a 60+ minute soak.
-  A change that leaks GPU resources is a bug, even if the frame looks right.
+  dispose them explicitly. `renderer.info.memory` must stay flat over a 60+ minute soak and
+  across live route switches (`01Kx` → `MI-04A` → `01Kx`). A change that leaks GPU resources
+  is a bug, even if the frame looks right.
 - **Frame budget**: target 60 fps of headroom, although drawing is capped at 24 fps by default
   (`Engine.targetFps`, `?fps=`). Keep per-frame allocations out of the hot path, and reuse
   vectors, matrices and typed arrays. Measure before and after any perf change.

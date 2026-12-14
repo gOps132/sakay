@@ -27,7 +27,7 @@ export const MonetStrokesShader = {
   name: 'MonetStrokesShader',
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
-    /** RG view normal, B linear depth (m / 90), A class (sky 0, city .2, cabin .4, cloth/prop .6, skin .8, hair 1). */
+    /** RG view normal, B linear depth (m / 90), A class (sky 0, water .1, city .2, cabin .4, cloth/prop .6, skin .8, hair 1). */
     tSemantic: { value: null as THREE.Texture | null },
     uResolution: { value: new THREE.Vector2(1, 1) },
     uTexelSize: { value: new THREE.Vector2(1, 1) },
@@ -66,7 +66,7 @@ export const MonetStrokesShader = {
     const vec3 LUMA = vec3(0.299, 0.587, 0.114);
 
     bool isClass(float id, float target) {
-      return abs(id - target) < 0.1;
+      return abs(id - target) < 0.045;
     }
 
     vec3 hash3(vec2 p) {
@@ -120,8 +120,9 @@ export const MonetStrokesShader = {
         return vec3(g.rg, 0.5 + 0.5 * sqrt(max(0.0, 1.0 - dot(n, n))));
       }
       if (uDebug == 2) return vec3(sqrt(g.b));
-      if (g.a < 0.1) return vec3(0.55, 0.75, 1.0);          // sky
-      if (isClass(g.a, 0.2)) return vec3(0.45, 0.45, 0.45); // city
+      if (g.a < 0.05) return vec3(0.55, 0.75, 1.0);          // sky
+      if (isClass(g.a, 0.1)) return vec3(0.10, 0.56, 0.76);  // water
+      if (isClass(g.a, 0.2)) return vec3(0.45, 0.45, 0.45);  // city
       if (isClass(g.a, 0.4)) return vec3(0.15, 0.45, 0.25); // cabin
       if (isClass(g.a, 0.6)) return vec3(0.95, 0.55, 0.10); // cloth & props
       if (isClass(g.a, 0.8)) return vec3(1.0, 0.25, 0.55);  // skin
@@ -134,6 +135,24 @@ export const MonetStrokesShader = {
      */
     vec3 monetColor(vec3 col, float classId, vec3 rnd, bool isFine, float colorRichness) {
       vec3 hsv = rgb2hsv(col);
+      if (isClass(classId, 0.1)) {
+        // Water (Monet Impression, Sunrise / Argenteuil): keep rich cobalt-cerulean saturation pure
+        // in troughs while letting warm gold/silver specular dashes pop cleanly without muddy orange-on-blue mixing.
+        float s = (isFine ? 0.65 : 1.0) * colorRichness;
+        float lum = dot(col, LUMA);
+        // Subtle blue-turquoise hue vibration across adjacent wave dashes (never opposite-wheel muddy brown).
+        float hueNudge = (rnd.x - 0.5) * 0.045 * s * smoothstep(0.08, 0.30, hsv.y);
+        float satBoost = mix(1.06, 1.18, smoothstep(0.08, 0.45, hsv.y) * (1.0 - smoothstep(0.55, 0.85, lum)));
+        vec3 vib = hsv2rgb(vec3(fract(hsv.x + hueNudge), clamp(hsv.y * satBoost, 0.0, 0.96), hsv.z));
+        // Deepen troughs toward Prussian cobalt; lift sunlit/moonlit crests crisply.
+        vec3 troughTint = vec3(0.88, 0.95, 1.10);
+        vec3 crestTint = vec3(1.06, 1.04, 0.99);
+        float crestAmt = smoothstep(0.24, 0.62, lum + (rnd.y - 0.5) * 0.14);
+        vib *= mix(troughTint, crestTint, crestAmt);
+        float valShift = (rnd.z - 0.5) * 0.14 * s;
+        return clamp(vib * (1.0 + valShift), 0.0, 1.0);
+      }
+
       float classScale = isClass(classId, 0.8) ? 0.28 : (isClass(classId, 0.4) ? 1.05 : 1.0);
       float fineScale = isFine ? 0.65 : 1.0;
       float scale = classScale * fineScale * colorRichness;
@@ -173,7 +192,7 @@ export const MonetStrokesShader = {
       vec2 isoTensor,
       float isoConf
     ) {
-      if (classId < 0.1) {
+      if (classId < 0.05) {
         // Sky: sun-halo concentric tangential swirl near glare, blending into atmospheric horizon wind sweep.
         float aspect = uResolution.x / max(uResolution.y, 1.0);
         vec2 sunVec = (uvC - uSunScreen) * vec2(aspect, 1.0);
@@ -184,6 +203,14 @@ export const MonetStrokesShader = {
         float haloW = exp(-sunDist * sunDist * 4.2) * clamp(0.35 + uSunVisibility * 0.65, 0.0, 1.0);
         vec2 t = mix(nematic(windDir), nematic(haloTan), haloW);
         return nematicAngle(t) + (rnd.x - 0.5) * 0.24;
+      }
+
+      if (isClass(classId, 0.1)) {
+        // Water (Monet Impression, Sunrise / Regatta at Argenteuil): crisp horizontal rolling wave dashes
+        // with gentle swell curvature so blue troughs and sunlit crests read as layered painted ribbons.
+        float waveTilt = 0.055 * sin(cellId.x * 0.27 + cellId.y * 0.62) + 0.025 * (rnd.y - 0.5);
+        vec2 horiz = normalize(vec2(1.0, waveTilt));
+        return nematicAngle(nematic(horiz)) + (rnd.x - 0.5) * 0.075;
       }
 
       vec2 nxy = packedNormal * 2.0 - 1.0;
@@ -282,7 +309,7 @@ export const MonetStrokesShader = {
       float impastoW = 0.65;
       float bristleFreq = 4.4;
 
-      if (classId < 0.1) {
+      if (classId < 0.05) {
         // Sky: sweeping curved diagonal/halo scumbled cloud strokes.
         halfLen = mix(0.88, 1.14, rnd.y);
         halfWid = mix(0.42, 0.58, rnd.z);
@@ -292,6 +319,17 @@ export const MonetStrokesShader = {
         corner = 0.28;
         softness = 0.17;
         impastoW = 1.28;
+      } else if (isClass(classId, 0.1)) {
+        // Water: elongated horizontal Monet wave-dash & reflection ribbon strokes.
+        halfLen = mix(0.96, 1.15, rnd.y);
+        halfWid = mix(0.24, 0.36, rnd.z);
+        waveAmp = 0.08;
+        waveFreq = 2.9;
+        dryness = 0.22;
+        corner = 0.18;
+        softness = 0.13;
+        impastoW = 0.96;
+        bristleFreq = mix(4.5, 6.4, rnd.z);
       } else if (isClass(classId, 0.2)) {
         // City: bold architectural / perspective / foliage strokes.
         halfLen = mix(0.72, 1.12, rnd.y);
@@ -467,7 +505,7 @@ export const MonetStrokesShader = {
       float ridgeY = 0.0;
       float cylCurv = 0.0;
 
-      if (sem0.a >= 0.1) {
+      if (sem0.a >= 0.05) {
         vec2 probe = uTexelSize * clamp(cell2 * 0.52, 3.0, 6.0);
         vec4 sL = texture2D(tSemantic, clamp(vUv - vec2(probe.x, 0.0), uvMin, uvMax));
         vec4 sR = texture2D(tSemantic, clamp(vUv + vec2(probe.x, 0.0), uvMin, uvMax));
@@ -568,8 +606,8 @@ export const MonetStrokesShader = {
         vec4 sem = texture2D(tSemantic, uvC);
 
         // Sky is painted on its own huge sweeping canvas behind foreground strokes.
-        if (sem.a < 0.1) {
-          float skyDist2 = d2 + 0.35 + (sem0.a >= 0.1 ? 6.0 : 0.0);
+        if (sem.a < 0.05) {
+          float skyDist2 = d2 + 0.35 + (sem0.a >= 0.05 ? 6.0 : 0.0);
           if (skyDist2 < nearScore) {
             nearScore = skyDist2; nearUv = uvC; nearClass = sem.a; nearDepth = sem.b; nearRnd = rnd;
           }
@@ -581,7 +619,7 @@ export const MonetStrokesShader = {
         float dn2 = dot(dN, dN);
         bool samePlane = isClass(sem.a, sem0.a) && dn2 < 0.06 && geomThin < 0.25;
         float bgMaxDepth = samePlane ? (sem0.b * 1.11 + 0.0018) : (sem0.b * 1.045 + 0.0009);
-        bool isBgOverFg = sem0.a >= 0.1 && (sem.b > bgMaxDepth);
+        bool isBgOverFg = sem0.a >= 0.05 && (sem.b > bgMaxDepth);
 
         // Foreground- & same-surface-biased nearest Voronoi fallback (never lets far background beat close surface).
         float dist2 = d2 + sem.b * 0.35 + (isBgOverFg ? 6.0 : 0.0);
@@ -630,7 +668,7 @@ export const MonetStrokesShader = {
       // ==================== SWEEPING MONET SKY CANVAS (only when sky peeks through) ====================
       float fgCover = a1 + a2 * (1.0 - a1);
       bool needBg = fgCover < 0.99;
-      bool needSkyBg = needBg && (sem0.a < 0.1 || nearClass < 0.1);
+      bool needSkyBg = needBg && (sem0.a < 0.05 || nearClass < 0.05);
 
       vec3 bgCol = vec3(0.0);
       float bgH = 0.28;
@@ -660,7 +698,7 @@ export const MonetStrokesShader = {
             vec2 centerPx = centerG * cellSky + lookPx;
             vec2 uvC = clamp(centerPx * uTexelSize, uvMin, uvMax);
             vec4 sem = texture2D(tSemantic, uvC);
-            vec2 sampleUv = sem.a < 0.1 ? uvC : (sem0.a < 0.1 ? vUv : nearUv);
+            vec2 sampleUv = sem.a < 0.05 ? uvC : (sem0.a < 0.05 ? vUv : nearUv);
             if (sd2 < sNearD2) {
               sNearD2 = sd2;
               sNearUv = sampleUv;
@@ -755,7 +793,7 @@ export const MonetStrokesShader = {
         vec3 fR1 = vec3(0.5), fR2 = vec3(0.5);
 
         // Foreground guard: Layer 2 respects BOTH Layer 1's winning depth AND the pixel's own foreground depth.
-        float refDepth = sem0.a >= 0.1 ? min(depthL1, sem0.b) : depthL1;
+        float refDepth = sem0.a >= 0.05 ? min(depthL1, sem0.b) : depthL1;
         float maxAllowedDepth = refDepth * 1.09 + 0.0015;
 
         for (int i = 0; i < 9; i++) {
@@ -779,7 +817,7 @@ export const MonetStrokesShader = {
           vec4 sem = texture2D(tSemantic, uvC);
 
           // Never clutter sky clouds with tiny detail dabs, and never paint far background over closer geometry.
-          if (sem.a < 0.1 || sem.b > maxAllowedDepth) continue;
+          if (sem.a < 0.05 || sem.b > maxAllowedDepth) continue;
 
           float pr = depthPriority(sem.b, rnd.z);
           if (pr <= fPrio2 || (fA1 >= 0.98 && pr <= fPrio1)) continue;
@@ -797,6 +835,9 @@ export const MonetStrokesShader = {
           } else if (isClass(sem.a, 0.4)) {
             // Cabin fixtures & frames on edges; keep broad flat walls/ceiling calm & architectural.
             need = smoothstep(0.11, 0.28, edgeStrength) * 0.88;
+          } else if (isClass(sem.a, 0.1)) {
+            // Water: crisp fine Monet wave-crest highlights, whitecaps & specular glitter dashes.
+            need = smoothstep(0.04, 0.18, edgeStrength) * 0.88;
           } else {
             // City windows/signs on strong edges only, preserving chunky Layer 1 rooflines.
             need = smoothstep(0.16, 0.36, edgeStrength) * 0.70;
@@ -842,7 +883,7 @@ export const MonetStrokesShader = {
       // ==================== LAYER 3: THIN-FEATURE CONTOUR-ALIGNED OIL BRUSHSTROKE PASS ====================
       // Rescues thin foreground geometry undersampled by Voronoi cells (stanchion poles, fare-box post,
       // tap-card reader, grab rails, flanges, bulkhead corners) using segmented contour-aligned brushwork.
-      if (sem0.a >= 0.1) {
+      if (sem0.a >= 0.15) {
         // Only trigger missedFg on genuine foreground-vs-background depth misses (>11%),
         // never on smooth oblique receding floors/walls where same-plane Layer 1 cells vary by 3-8%.
         float missedFg = smoothstep(0.11, 0.24, (finalDepth - sem0.b) / max(sem0.b + 0.006, 0.012));

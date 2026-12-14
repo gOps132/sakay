@@ -1,13 +1,18 @@
 import * as THREE from 'three';
 import type { JeepPhysics } from '../engine/JeepPhysics';
 import { clamp, pick } from '../engine/Spring';
-import { createRoutePose, type BuildingPrism, type District, type Route42E } from '../route/Route42E';
+import {
+  createRoutePose,
+  type ActiveRoute,
+  type BuildingPrism,
+  type CebuCoast,
+} from '../route/CebuRouteEngine';
+import { Bridges } from './city/Bridges';
 import { BucketedPool, InstancePool, hash, type CorridorFrame } from './city/InstancePool';
-import { Landmarks, occluder, type Occluder } from './city/Landmarks';
-import { facadeMaterial, facadeUniforms, shopSigns } from './city/materials';
+import { facadeMaterial, facadeUniforms } from './city/materials';
 import { LATERAL, RoadRibbon } from './city/RoadRibbon';
-import type { AssetLibrary } from './AssetLibrary';
 import { CABIN } from './layout';
+import { SeaPlane, type SeaLook } from './SeaPlane';
 
 const ROAD = CABIN.road;
 const BUILDING_RADIUS = 195;
@@ -28,17 +33,40 @@ const STATIONS_AHEAD = 28;
 const HASH_CELL = 64;
 /** Infill must keep this far from every road centreline. */
 const ROAD_CLEAR = 7.4;
-/** Open frontage kept in front of the set-back landmarks, by feature type. */
-const FORECOURT: Partial<Record<string, number>> = { capitol: 88, jysquare: 80, tcc: 40 };
-/** Departing IT Park, nothing tall is added on the sunward (kerb) side. */
-const SUNLIT_START = 150;
 
 type Tier = 0 | 1 | 2;
+
+/** A box that blocks sunlight, in world space. */
+export interface Occluder {
+  x: number;
+  z: number;
+  hx: number;
+  hz: number;
+  cos: number;
+  sin: number;
+  y0: number;
+  y1: number;
+  density: number;
+}
+
+export function occluder(
+  x: number,
+  z: number,
+  w: number,
+  d: number,
+  rot: number,
+  y0: number,
+  y1: number,
+  density = 1,
+): Occluder {
+  return { x, z, hx: w / 2, hz: d / 2, cos: Math.cos(rot), sin: Math.sin(rot), y0, y1, density };
+}
 
 /** Roadside pieces drawn in both the near and the mid tier. */
 interface TierPools {
   walls: BucketedPool[];
   parapets: BucketedPool;
+  pitchedRoofs: BucketedPool;
   trunks: BucketedPool;
   canopies: BucketedPool;
   fronds: BucketedPool;
@@ -55,10 +83,8 @@ export interface CityStats {
   occluders: number;
 }
 
-export interface CityLook {
+export interface CityLook extends SeaLook {
   windowGlow: number;
-  streetlight: number;
-  rain: number;
 }
 
 interface Lamp {
@@ -70,25 +96,33 @@ interface Lamp {
 const colors = (list: string[]) => list.map((c) => new THREE.Color(c));
 
 const FACADE_COLORS = [
-  colors(['#d8c3a5', '#c9a48a', '#e3d6c1', '#a9b3ad', '#cf9f7c', '#e0b89a', '#d9d1c4', '#b7c4bd']),
-  colors(['#e6d9c2', '#d2b29a', '#b9bfc4', '#ded3c0', '#c7a98b', '#9fa8b8']),
-  colors(['#9fb2c1', '#b7c6cf', '#8c9dae', '#c3c9cc', '#a9bcc0']),
+  colors(['#d8c4a8', '#c9a78e', '#e2d6c3', '#aeb6b0', '#cfa382', '#deb99d', '#d8d0c4', '#bac4be']),
+  colors(['#e4d8c3', '#d0b39d', '#b8bfc4', '#dcd2c0', '#c6aa8e', '#a3acb8']),
+  colors(['#9db0bf', '#b4c3cc', '#8d9eae', '#c0c7ca', '#a8babe']),
 ];
-const AWNING_COLORS = colors(['#b4503c', '#2f6f78', '#d09a35', '#5d7048', '#7b4f6a', '#39618c']);
+const ROOF_COLORS = colors(['#8a5140', '#6d5e54', '#5c6a73', '#966549', '#6e473b', '#7b746a']);
+const AWNING_COLORS = colors(['#9e5242', '#396d75', '#bd8f42', '#5b6d4a', '#745368', '#416182']);
 const LEAF_COLORS = colors(['#47643a', '#557342', '#3b5a40', '#617a3c']);
 
-/** The streets of 42E, streamed around the stationary cabin. */
+/**
+ * Dynamic Metro Cebu street & coastline streamer around the stationary cabin.
+ * Renders vague, poetic impressions of real map houses, shops, mid-rises, palms,
+ * seawalls, and open Fresnel sea — zero bespoke landmark GLBs and zero GPU leaks.
+ */
 export class CityStreamer {
   readonly group = new THREE.Group();
   /** World-space content, positioned relative to `origin`. Street life lives here too. */
   readonly content = new THREE.Group();
-  /** Floating origin: keeps GPU coordinates small across a 33 km loop. */
+  /** Floating origin: keeps GPU coordinates small across any Cebu route loop. */
   readonly origin = new THREE.Vector2();
   readonly road: RoadRibbon;
+  readonly bridges: Bridges;
+  readonly sea: SeaPlane;
 
+  private route: ActiveRoute;
+  private indexedVersion = -1;
   private readonly sway = new THREE.Group();
   private readonly turn = new THREE.Group();
-  private readonly landmarks: Landmarks;
   private readonly buildingGrid = new Map<string, BuildingPrism[]>();
   private occluders: Occluder[] = [];
   private lamps: Lamp[] = [];
@@ -100,11 +134,10 @@ export class CityStreamer {
   /** [near, mid] */
   private readonly tiers: [TierPools, TierPools];
   private readonly farWalls: BucketedPool[];
-  /** Near-tier only: too small to read past `NEAR`. */
+  /** Near-tier only: muted ground-floor impressions too small to read past `NEAR`. */
   private readonly storefronts: BucketedPool;
   private readonly awnings: BucketedPool;
   private readonly wires: BucketedPool;
-  private readonly signs: InstancePool[];
   private readonly lampGlows: InstancePool;
   private readonly plazaGlows: InstancePool;
 
@@ -115,48 +148,38 @@ export class CityStreamer {
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
   private readonly counts: CityStats = { near: 0, mid: 0, far: 0, occluders: 0 };
-  /** LOD distances are measured from just ahead, halfway to the next rebuild. */
   private lodX = 0;
   private lodZ = 0;
 
-  private readonly signMaterials = shopSigns();
   private readonly lampGlass = new THREE.MeshStandardMaterial({ color: '#4a3d2c', emissive: '#ffb347' });
   private readonly plazaGlass = new THREE.MeshStandardMaterial({ color: '#53482f', emissive: '#ffd58a' });
-  private readonly pavement: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
 
   private readonly lampLights = [new THREE.PointLight('#ffa23c', 0, 14, 1.2), new THREE.PointLight('#ffa23c', 0, 14, 1.2)];
   private readonly rainStreaks: THREE.LineSegments;
   private readonly rainUniforms = { uTime: { value: 0 }, uAmount: { value: 0 }, uDrift: { value: 0 } };
 
   constructor(
-    private readonly route: Route42E,
-    exteriors: AssetLibrary['landmarks'],
+    route: ActiveRoute,
+    private readonly coast: CebuCoast,
   ) {
+    this.route = route;
     this.group.userData.semanticClass = 'city';
     this.group.add(this.sway);
     this.sway.add(this.turn);
     this.turn.add(this.content);
 
-    this.pavement = new THREE.Mesh(
-      new THREE.PlaneGeometry(700, 700).rotateX(-Math.PI / 2),
-      new THREE.MeshStandardMaterial({ color: '#837a6e', roughness: 0.96 }),
-    );
-    this.pavement.position.y = ROAD - 0.05;
-    this.sway.add(this.pavement);
-
-    for (const building of route.buildings) {
-      const key = `${Math.floor(building.x / HASH_CELL)},${Math.floor(building.z / HASH_CELL)}`;
-      let cell = this.buildingGrid.get(key);
-      if (!cell) this.buildingGrid.set(key, (cell = []));
-      cell.push(building);
-    }
-
-    this.road = new RoadRibbon(this.content, route);
-    this.landmarks = new Landmarks(this.content, route, exteriors);
+    this.sea = new SeaPlane(coast, this.turn, this.content);
+    this.road = new RoadRibbon(this.content, route, coast);
+    this.bridges = new Bridges(this.content, route);
+    this.indexBuildings();
 
     const geometry = <T extends THREE.BufferGeometry>(g: T): T => (this.geometries.push(g), g);
     const material = <T extends THREE.Material>(m: T): T => (this.materials.push(m), m);
     const box = geometry(new THREE.BoxGeometry(1, 1, 1));
+    // Pitched hip roof (4-sided pyramid rotated 45°, scaled so base fits a 1×1 house footprint cleanly).
+    const hipRoof = geometry(
+      new THREE.ConeGeometry(Math.SQRT1_2 * 1.06, 1, 4).rotateY(Math.PI / 4).translate(0, 0.5, 0),
+    );
     const cylinder = geometry(new THREE.CylinderGeometry(1, 1, 1, 9));
     const blob = geometry(new THREE.IcosahedronGeometry(1, 2));
     const frond = geometry(new THREE.SphereGeometry(1, 8, 6).translate(0, 0, 0.92));
@@ -180,7 +203,7 @@ export class CityStreamer {
     const shedPaint = matte('#2f6f78', 0.6);
     const facades = [facadeMaterial('shopfront'), facadeMaterial('midrise'), facadeMaterial('glass')].map(material);
     const skyline = material(new THREE.MeshLambertMaterial());
-    for (const m of [...this.signMaterials, this.lampGlass, this.plazaGlass]) material(m);
+    for (const m of [this.lampGlass, this.plazaGlass]) material(m);
 
     const track = (pool: BucketedPool, castShadow: boolean): BucketedPool => {
       this.pools.push(...pool.pools);
@@ -195,10 +218,11 @@ export class CityStreamer {
       if (castShadow) this.casters.push(pool.mesh);
       return pool;
     };
-    // Capacities are per wedge.
+
     const tier = (near: boolean): TierPools => ({
       walls: facades.map((m, kind) => bucketed(box, m, [700, 300, 200][kind]!, near)),
       parapets: bucketed(box, concrete, 900, near),
+      pitchedRoofs: bucketed(hipRoof, white, 700, near),
       trunks: bucketed(near ? cylinder : midCylinder, bark, 200, near),
       canopies: bucketed(near ? blob : midBlob, white, 900, near),
       fronds: bucketed(near ? frond : midFrond, white, 500, near),
@@ -208,47 +232,59 @@ export class CityStreamer {
     });
     this.tiers = [tier(true), tier(false)];
     this.farWalls = [700, 300, 300].map((capacity) => bucketed(box, skyline, capacity));
-    this.storefronts = bucketed(box, matte('#2f2a27', 0.5, 0.2), 300);
+    this.storefronts = bucketed(box, matte('#2f2a27', 0.55, 0.15), 300);
     this.awnings = bucketed(box, white, 300, true);
     this.wires = bucketed(sag, metal, 200, true);
-    this.signs = this.signMaterials.map((m) => single(box, m, 140));
-    this.lampGlows = single(box, this.lampGlass, 100);
+    this.lampGlows = single(box, this.lampGlass, 120);
     this.plazaGlows = single(blob, this.plazaGlass, 300);
+    this.pools.push(...this.bridges.instancePools);
 
     this.group.add(...this.lampLights);
     this.rainStreaks = this.buildRain();
     this.group.add(this.rainStreaks);
   }
 
-  update(elapsed: number, physics: JeepPhysics, look: CityLook, sunDir: THREE.Vector3): void {
+  /** Switches to a new Cebu route with zero GPU memory allocations or leaks. */
+  setRoute(route: ActiveRoute): void {
+    this.route = route;
+    this.road.setRoute(route);
+    this.bridges.setRoute(route);
+    this.indexBuildings();
+    this.invalidate();
+  }
+
+  update(simTime: number, physics: JeepPhysics, look: CityLook, sunDir: THREE.Vector3): void {
     const jeep = physics.pose;
     Object.assign(this.jeep, jeep);
+    if (this.route.buildingVersion !== this.indexedVersion) {
+      this.indexBuildings();
+      this.builtAt = Number.NaN;
+    }
     if (Number.isNaN(this.builtAt) || Math.abs(this.route.delta(this.builtAt, physics.s)) > REBUILD_EVERY) {
       this.rebuild(physics.s);
     }
 
-    // The cabin is static, so the world turns, slides and bounces around it.
+    // The cabin is static, so the world turns, slides, elevates (on bridges) and bounces around it.
     this.sway.position.y = -physics.heave;
     this.sway.rotation.set(-physics.pitch * 0.5, 0, -physics.roll * 0.7);
     this.turn.rotation.y = jeep.heading;
-    this.content.position.set(this.origin.x - jeep.x, 0, this.origin.y - jeep.z);
+    this.content.position.set(this.origin.x - jeep.x, -jeep.y, this.origin.y - jeep.z);
+    this.sea.update(simTime, this.origin, jeep, look, sunDir);
     this.gateShadows(sunDir);
 
     facadeUniforms.uWindowGlow.value = look.windowGlow;
-    for (const material of this.signMaterials) material.emissiveIntensity = look.windowGlow * 0.55;
-    for (const material of this.landmarks.signs) material.emissiveIntensity = 0.05 + look.windowGlow * 0.5;
     this.lampGlass.emissiveIntensity = look.streetlight * 6;
     this.plazaGlass.emissiveIntensity = 0.1 + look.streetlight * 3;
     this.road.setWetness(look.rain);
     this.updateLamps(look);
 
-    this.rainUniforms.uTime.value = elapsed;
+    this.rainUniforms.uTime.value = simTime;
     this.rainUniforms.uAmount.value = look.rain;
     this.rainUniforms.uDrift.value = physics.speed / 12;
     this.rainStreaks.visible = look.rain > 0.01;
   }
 
-  /** Forces a full rebuild on the next frame (after a route jump). */
+  /** Forces a full rebuild on the next frame (after a route jump or switch). */
   invalidate(): void {
     this.builtAt = Number.NaN;
   }
@@ -264,29 +300,32 @@ export class CityStreamer {
   }
 
   dispose(): void {
-    for (const pool of this.pools) pool.dispose();
+    // Bridges owns its own pools; remove them from this.pools before disposing so nothing double-disposes.
+    const bridgeSet = new Set(this.bridges.instancePools);
+    for (const pool of this.pools) {
+      if (!bridgeSet.has(pool)) pool.dispose();
+    }
+    this.bridges.dispose();
     this.road.dispose();
-    this.landmarks.dispose();
+    this.sea.dispose();
     for (const geometry of this.geometries) geometry.dispose();
-    for (const sign of this.signMaterials) sign.map?.dispose();
     for (const material of this.materials) material.dispose();
-    this.pavement.geometry.dispose();
-    this.pavement.material.dispose();
     this.rainStreaks.geometry.dispose();
     (this.rainStreaks.material as THREE.Material).dispose();
     this.group.removeFromParent();
   }
 
-  /** Puts every landmark in the scene (or back out), so its buffers can be uploaded up front. */
-  stageLandmarks(all: boolean): void {
-    this.landmarks.stage(all);
-    if (!all) this.invalidate();
+  private indexBuildings(): void {
+    this.buildingGrid.clear();
+    for (const building of this.route.buildings) {
+      const key = `${Math.floor(building.x / HASH_CELL)},${Math.floor(building.z / HASH_CELL)}`;
+      let cell = this.buildingGrid.get(key);
+      if (!cell) this.buildingGrid.set(key, (cell = []));
+      cell.push(building);
+    }
+    this.indexedVersion = this.route.buildingVersion;
   }
 
-  /**
-   * Shadows only matter if they can reach the cabin, so wedges lying wholly
-   * down-sun (including the blind side behind the bench) skip the shadow pass.
-   */
   private gateShadows(sunDir: THREE.Vector3): void {
     const flat = Math.hypot(sunDir.x, sunDir.z) || 1;
     for (const mesh of this.casters) {
@@ -313,7 +352,6 @@ export class CityStreamer {
     const sin = Math.sin(heading);
     const dirX = sunDir.x * cos - sunDir.z * sin;
     const dirZ = sunDir.x * sin + sunDir.z * cos;
-    // Sample along the windows, on whichever side faces the sun.
     const side = sunDir.x >= 0 ? 1 : -1;
     let total = 0;
     const samples = [-1.3, 0, 1.3];
@@ -331,7 +369,7 @@ export class CityStreamer {
     return total / samples.length;
   }
 
-  // --- streaming ---------------------------------------------------------------
+  // --- streaming ------------------------------------------------------------
 
   private rebuild(s: number): void {
     this.builtAt = s;
@@ -351,14 +389,15 @@ export class CityStreamer {
     this.occluders = [];
     this.lamps = [];
     this.counts.near = this.counts.mid = this.counts.far = 0;
-    for (const p of this.pools) p.begin();
+    const bridgeSet = new Set(this.bridges.instancePools);
+    for (const p of this.pools) if (!bridgeSet.has(p)) p.begin();
 
     this.road.rebuild(s, jx, jz);
+    this.bridges.rebuild(s, jx, jz);
     this.streamBuildings(cx, cz, jx, jz);
     this.streamRoadside(s, jx, jz);
-    this.landmarks.rebuild(jx, jz, jx, jz, this.occluders);
 
-    for (const p of this.pools) p.commit();
+    for (const p of this.pools) if (!bridgeSet.has(p)) p.commit();
   }
 
   private tierAt(x: number, z: number): Tier {
@@ -377,13 +416,21 @@ export class CityStreamer {
   }
 
   private streamBuildings(cx: number, cz: number, jx: number, jz: number): void {
-    // Nearest first, so a full pool drops only the far ones.
     const found: BuildingPrism[] = [];
     this.nearbyBuildings(cx, cz, BUILDING_RADIUS, (b) => {
       if (Math.hypot(b.x - jx, b.z - jz) < REACH) found.push(b);
     });
     found.sort((a, b) => (a.x - jx) ** 2 + (a.z - jz) ** 2 - ((b.x - jx) ** 2 + (b.z - jz) ** 2));
-    for (const b of found) this.building(b, Math.hypot(b.x - jx, b.z - jz));
+    for (const b of found) {
+      if (
+        this.route.bridges.length > 0 &&
+        !this.route.isClearOfRoad(b.x, b.z, 11.5) &&
+        this.route.onBridge(this.route.nearestS(b.x, b.z).s, 8)
+      ) {
+        continue;
+      }
+      this.building(b, Math.hypot(b.x - jx, b.z - jz));
+    }
   }
 
   private building(b: BuildingPrism, distance: number): void {
@@ -405,7 +452,14 @@ export class CityStreamer {
     }
     const pools = this.tiers[tier];
     pools.walls[kind]!.add(x, ROAD + b.h / 2, z, b.w, b.h, b.d, b.rot, color);
-    if (tier === 0 || hash(seed, 6) < 0.35) {
+
+    // Residential houses get warm pitched hip roofs; larger mid-rises/towers get soft parapet caps.
+    const isHouse = kind === 0 && b.h < 7.8 && Math.max(b.w, b.d) < 18 && hash(seed, 7) < 0.72;
+    if (isHouse) {
+      const roofH = Math.min(2.6, Math.min(b.w, b.d) * 0.24 + 0.55);
+      const roofColor = ROOF_COLORS[Math.floor(hash(seed, 8) * ROOF_COLORS.length)]!;
+      pools.pitchedRoofs.add(x, ROAD + b.h, z, b.w, roofH, b.d, b.rot, roofColor);
+    } else if (tier === 0 || hash(seed, 6) < 0.35) {
       pools.parapets.add(x, ROAD + b.h + 0.12, z, b.w + 0.15, 0.24, b.d + 0.15, b.rot);
     }
     if (kind === 2 && b.h > 25) {
@@ -419,11 +473,10 @@ export class CityStreamer {
     if (kind !== 2 && b.h > 3.4) this.shopfront(b, seed);
   }
 
-  /** Awning, sign and dark ground floor on whichever face looks onto a road. */
+  /** Soft recessed doorway & muted awning impression (no readable text billboards). */
   private shopfront(b: BuildingPrism, seed: number): void {
     const cos = Math.cos(b.rot);
     const sin = Math.sin(b.rot);
-    // Outward normals and lengths of the four faces.
     const faces: [number, number, number, number][] = [
       [cos, -sin, b.w / 2, b.d],
       [-cos, sin, b.w / 2, b.d],
@@ -437,14 +490,10 @@ export class CityStreamer {
       const yaw = Math.atan2(nx, nz);
       const x = fx - this.origin.x;
       const z = fz - this.origin.y;
-      this.storefronts.add(x + nx * 0.03, ROAD + 1.15, z + nz * 0.03, width * 0.72, 2.1, 0.06, yaw);
-      if (hash(seed, 2) < 0.78) {
+      this.storefronts.add(x + nx * 0.03, ROAD + 1.15, z + nz * 0.03, width * 0.7, 2.05, 0.06, yaw);
+      if (hash(seed, 2) < 0.68) {
         const color = AWNING_COLORS[Math.floor(hash(seed, 3) * AWNING_COLORS.length)]!;
-        this.awnings.add(x + nx * 0.45, ROAD + 2.45, z + nz * 0.45, width * 0.86, 0.08, 1.0, yaw, color, 0.22);
-      }
-      if (hash(seed, 4) < 0.65) {
-        const sign = this.signs[Math.floor(hash(seed, 5) * this.signs.length)]!;
-        sign.add(x + nx * 0.08, ROAD + 2.95, z + nz * 0.08, Math.min(width * 0.8, 3.4), 0.55, 0.08, yaw);
+        this.awnings.add(x + nx * 0.45, ROAD + 2.45, z + nz * 0.45, width * 0.84, 0.08, 0.95, yaw, color, 0.22);
       }
       return;
     }
@@ -460,95 +509,97 @@ export class CityStreamer {
 
   private streamRoadside(s: number, jx: number, jz: number): void {
     const first = Math.floor(s / STATION) - STATIONS_BEHIND;
-    const total = Math.floor(this.route.length / STATION);
-    const campus = this.route.data.features.find((f) => f.type === 'upcebu');
+    const total = Math.max(1, Math.floor(this.route.length / STATION));
 
     for (let n = first; n <= first + STATIONS_BEHIND + STATIONS_AHEAD; n++) {
       const k = ((n % total) + total) % total;
       const at = k * STATION;
-      const district = this.route.districtAt(at);
       const junction = this.road.nearJunction(at, 8);
       this.route.pose(at, this.pose);
-      const onCampus = campus !== undefined && Math.hypot(this.pose.x - campus.x, this.pose.z - campus.z) < 150;
+      const onBridge = this.route.onBridge(at, 6);
+      const overWater = this.coast.isOverWater(this.pose.x, this.pose.z);
       const near = Math.hypot(this.pose.x - jx, this.pose.z - jz) < 110;
 
-      for (const side of [1, -1] as const) {
-        const kerb = side > 0 ? LATERAL.sidewalkRight : LATERAL.sidewalkLeft;
-        if (!junction) this.infill(k, side, district, kerb, onCampus, near);
-      }
+      if (!overWater && !onBridge) {
+        const rightX = Math.cos(this.pose.heading);
+        const rightZ = Math.sin(this.pose.heading);
+        const seaRight = this.coast.seaDistanceAlong(this.pose.x, this.pose.z, rightX, rightZ, 120);
+        const seaLeft = this.coast.seaDistanceAlong(this.pose.x, this.pose.z, -rightX, -rightZ, 120);
+        const coastalBoulevard = seaRight < 110 || seaLeft < 110;
 
-      if (district === 'itpark') {
-        // Salinas Drive: palms in step along both kerbs, lit from below at night.
-        if (!junction) {
-          for (const lateral of [LATERAL.sidewalkRight - 0.35, LATERAL.sidewalkLeft + 0.35]) {
-            this.route.offset(at + 2, lateral, this.pose2);
-            // Fronds on the opening stretch are too sparse to count against the sun.
-            const shades = near && !(lateral > 0 && at < SUNLIT_START);
-            this.palm(this.pose2.x, this.pose2.z, 1.05, k + Math.round(lateral), shades);
-            this.plazaGlows.add(this.pose2.x - this.origin.x, ROAD + 0.35, this.pose2.z - this.origin.y, 0.12, 0.12, 0.12);
-          }
+        for (const side of [1, -1] as const) {
+          const kerb = side > 0 ? LATERAL.sidewalkRight : LATERAL.sidewalkLeft;
+          const seaSideDist = side > 0 ? seaRight : seaLeft;
+          if (!junction) this.infill(k, side, kerb, seaSideDist, near);
         }
-      } else if (k % 3 === 0) {
-        this.utilityPole(at, near);
+
+        if (coastalBoulevard) {
+          // Coastal boulevard: tall breezy palms spaced gently so sea views stay wide open.
+          if (!junction && k % 3 === 0) {
+            const side = seaRight < seaLeft ? 1 : -1;
+            const lateral = side > 0 ? LATERAL.sidewalkRight + 0.5 : LATERAL.sidewalkLeft - 0.5;
+            this.route.offset(at + 2, lateral, this.pose2);
+            if (this.coast.isLand(this.pose2.x, this.pose2.z)) {
+              this.palm(this.pose2.x, this.pose2.z, 1.0 + hash(k, side, 7) * 0.25, k + side, false);
+              this.plazaGlows.add(this.pose2.x - this.origin.x, ROAD + 0.35, this.pose2.z - this.origin.y, 0.12, 0.12, 0.12);
+            }
+          }
+        } else if (k % 3 === 0) {
+          this.utilityPole(at, near);
+        }
       }
 
       if (k % 4 === 1) this.streetLamp(at, 1);
       if (k % 4 === 3) this.streetLamp(at, -1);
     }
 
-    for (const mark of this.route.landmarks) {
-      const d = this.route.delta(s, mark.s);
-      if (d > -90 && d < 200) this.stopShed(mark.s + 16);
+    for (const stop of this.route.stops) {
+      const d = this.route.delta(s, stop.s);
+      if (d > -90 && d < 200 && !this.route.onBridge(stop.s + 16, 10)) {
+        this.route.offset(stop.s + 16, LATERAL.sidewalkRight, this.pose2);
+        if (this.coast.isLand(this.pose2.x, this.pose2.z)) this.stopShed(stop.s + 16);
+      }
     }
   }
 
-  /** Fills frontage that OpenStreetMap has not mapped, the same way every visit. */
-  private infill(k: number, side: 1 | -1, district: District, kerb: number, onCampus: boolean, near: boolean): void {
+  /**
+   * Procedural coastal/urban impression infill where OSM has not mapped frontage (or while
+   * background Overpass chunks load). Respects the real Cebu coastline so seafront views
+   * remain completely open!
+   */
+  private infill(k: number, side: 1 | -1, kerb: number, seaSideDist: number, near: boolean): void {
+    // Keep the immediate seaward side of coastal boulevards open to the ocean & horizon!
+    if (seaSideDist < 85) return;
+
     const at = k * STATION + 3;
     const roll = hash(k, side, 1);
     const jitter = hash(k, side, 2);
-    const depth = 4 + hash(k, side, 3) * 2.5;
-    const setback = district === 'itpark' ? 10 : 0.6 + jitter * 1.6;
+    const depth = 4.2 + hash(k, side, 3) * 2.8;
+    const setback = 0.8 + jitter * 1.8;
     this.route.offset(at, kerb + side * (setback + depth / 2), this.pose2);
     const { x, z, heading } = this.pose2;
 
-    if (onCampus) {
-      if (roll < 0.8 && !this.occupied(x, z, 3)) this.acacia(x, z, 1.1 + jitter * 0.5, k * 2 + side, near);
-      return;
-    }
-    if (this.occupied(x, z, 4.2)) return;
-    if (this.route.data.features.some((f) => Math.hypot(x - f.x, z - f.z) < (FORECOURT[f.type] ?? 0))) return;
+    if (!this.coast.isLand(x, z)) return;
+    if (this.occupied(x, z, 4.4)) return;
 
-    const shopChance: Record<District, number> = {
-      itpark: 0.3,
-      uptown: 0.5,
-      capitol: 0.5,
-      banawa: 0.72,
-      labangon: 0.72,
-      south_highway: 0.62,
-      tabunok: 0.66,
-      talisay: 0.46,
-    };
-
-    if (roll < shopChance[district]) {
-      const width = 6 + jitter * 1.6;
-      let h = 3.2 + hash(k, side, 4) * 4;
+    if (roll < 0.56) {
+      const width = 5.8 + jitter * 2.2;
+      let h = 3.2 + hash(k, side, 4) * 4.4;
       let kind = 0;
-      if (district === 'itpark') {
-        if (k % 3 !== 0 || (side > 0 && at < SUNLIT_START)) return;
-        h = 24 + hash(k, side, 4) * 30;
+      const urbanRoll = hash(k, side, 5);
+      if (urbanRoll < 0.08 && k % 3 === 0) {
+        h = 18 + hash(k, side, 4) * 22;
         kind = 2;
-      } else if ((district === 'uptown' || district === 'capitol') && hash(k, side, 5) < 0.3) {
-        h += 6;
+      } else if (urbanRoll < 0.28) {
+        h += 5.5;
         kind = 1;
       }
-      const w = kind === 2 ? 13 : depth;
-      const length = kind === 2 ? 13 : width;
+      const w = kind === 2 ? 12 : depth;
+      const length = kind === 2 ? 12 : width;
       if (!this.route.isClearOfRoad(x, z, ROAD_CLEAR + Math.max(w, length) * 0.5)) return;
       this.building({ x, z, w, d: length, rot: -heading, h, kind }, Math.hypot(x - this.origin.x, z - this.origin.y));
-    } else if (roll < 0.9 && this.route.isClearOfRoad(x, z, ROAD_CLEAR + 1)) {
-      const shades = near && !(district === 'itpark' && side > 0 && at < SUNLIT_START);
-      if (district === 'itpark' || (district === 'talisay' && jitter < 0.4)) this.palm(x, z, 0.9 + jitter * 0.3, k, shades);
+    } else if (roll < 0.86 && this.route.isClearOfRoad(x, z, ROAD_CLEAR + 1)) {
+      if (jitter < 0.38) this.palm(x, z, 0.9 + jitter * 0.35, k * 2 + side, near);
       else this.acacia(x, z, 0.75 + jitter * 0.45, k * 2 + side, near);
     }
   }
@@ -565,7 +616,6 @@ export class CityStreamer {
     const pools = this.tiers[tier];
     this.trunk(pools, x, z, 0.14 * scale, height);
     const color = LEAF_COLORS[Math.floor(hash(seed, 9) * LEAF_COLORS.length)]!;
-    // Mid-tier crowns use fewer, slightly fuller clumps.
     const clumps = tier === 0 ? 6 : 4;
     const fill = tier === 0 ? 1 : 1.18;
     for (let i = 0; i < clumps; i++) {
@@ -593,7 +643,17 @@ export class CityStreamer {
     const count = tier === 0 ? 8 : 6;
     for (let i = 0; i < count; i++) {
       const yaw = (i / count) * Math.PI * 2 + hash(seed, i);
-      pools.fronds.add(x - this.origin.x, ROAD + height, z - this.origin.y, 0.28 * scale, 0.05, 1.15 * scale, yaw, color, 0.12 + hash(seed, i, 2) * 0.4);
+      pools.fronds.add(
+        x - this.origin.x,
+        ROAD + height,
+        z - this.origin.y,
+        0.28 * scale,
+        0.05,
+        1.15 * scale,
+        yaw,
+        color,
+        0.12 + hash(seed, i, 2) * 0.4,
+      );
     }
   }
 
@@ -628,21 +688,20 @@ export class CityStreamer {
     const lateral = side > 0 ? LATERAL.roadRight + 0.45 : LATERAL.roadLeft - 0.45;
     const base = this.route.offset(at + 4, lateral, this.pose2);
     const x = base.x - this.origin.x;
+    const y = ROAD + base.y;
     const z = base.z - this.origin.y;
-    // Unit vector from the post back over the road.
     const ix = -side * Math.cos(base.heading);
     const iz = -side * Math.sin(base.heading);
     const yaw = -base.heading;
     const tier = this.tierAt(base.x, base.z);
     if (tier !== 2) {
-      this.tiers[tier].poles.add(x, ROAD + 3, z, 0.07, 6, 0.07);
-      this.tiers[tier].bars.add(x + ix * 0.6, ROAD + 5.95, z + iz * 0.6, 1.25, 0.08, 0.08, yaw);
+      this.tiers[tier].poles.add(x, y + 3, z, 0.07, 6, 0.07);
+      this.tiers[tier].bars.add(x + ix * 0.6, y + 5.95, z + iz * 0.6, 1.25, 0.08, 0.08, yaw);
     }
-    this.lampGlows.add(x + ix * 1.2, ROAD + 5.86, z + iz * 1.2, 0.42, 0.14, 0.24, yaw);
+    this.lampGlows.add(x + ix * 1.2, y + 5.86, z + iz * 1.2, 0.42, 0.14, 0.24, yaw);
     this.lamps.push({ x: base.x + ix * 1.2, z: base.z + iz * 1.2, side: side > 0 ? 0 : 1 });
   }
 
-  /** A waiting shed with a bench, open toward the road. */
   private stopShed(at: number): void {
     const base = this.route.offset(at, LATERAL.sidewalkRight - 0.45, this.pose2);
     const x = base.x - this.origin.x;
@@ -657,7 +716,6 @@ export class CityStreamer {
   }
 
   private updateLamps(look: CityLook): void {
-    // One light per side rides the nearest lamp; its range is under the spacing.
     const best: [number, number] = [Infinity, Infinity];
     for (const lamp of this.lamps) {
       this.toCabin(lamp.x, lamp.z, scratch);
@@ -722,11 +780,9 @@ export class CityStreamer {
 
 const scratch = new THREE.Vector3();
 
-/** Slab test of a ray against a yawed box. */
 function rayHits(o: Occluder, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): boolean {
   const px = ox - o.x;
   const pz = oz - o.z;
-  // Into the box's frame: its +X is (cos, -sin) and +Z is (sin, cos) in (x, z).
   const lx = px * o.cos - pz * o.sin;
   const lz = px * o.sin + pz * o.cos;
   const rx = dx * o.cos - dz * o.sin;

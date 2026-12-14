@@ -14,7 +14,7 @@ const ACROSS = -Math.PI / 2;
 
 /** The rider's eyes: drag to look, idle parallax, and a body that sways with the jeep. */
 export class SeatedCamera {
-  readonly camera = new THREE.PerspectiveCamera(60, 1, 0.04, 400);
+  readonly camera = new THREE.PerspectiveCamera(60, 1, 0.04, 2200);
 
   private yawTarget = 0;
   private pitchTarget = 0;

@@ -1,6 +1,6 @@
 /**
  * Perf and leak gate. Starts its own Vite server and headless Chrome (Metal), then:
- *   1. soaks the ride for 60+ simulated minutes and at least one 42E loop,
+ *   1. soaks the ride for 60+ simulated minutes, a full 01Kx loop, and live route switches (01Kx → MI-04A → 01Kx),
  *   2. tears the app down and rebuilds it, looking for leaked GPU resources,
  *   3. times real rendered frames at DPR 1 and 2 across the moods, capped at 60 fps,
  *   4. checks the default 24 fps cadence, and that the simulation keeps wall time at every cap,
@@ -137,8 +137,17 @@ async function soak(browser, url) {
             app.atmosphere.set('astigmatism', dials[Math.floor(state.moods / 2) % 3]);
           }
           if (every(95) && app.physics.requestStop()) state.lugar++;
-          // Warp to a landmark, outbound and return alike.
-          if (every(430)) app.physics.jumpTo(app.route.landmarks[(state.warps * 7 + 3) % app.route.landmarks.length].s);
+          // Warp to a stop along the active route.
+          if (every(430) && app.route.stops.length > 0) {
+            app.physics.jumpTo(app.route.stops[(state.warps * 7 + 3) % app.route.stops.length].s);
+          }
+          // Exercise live route switching mid-soak (01Kx -> MI-04A -> 01Kx) and traffic/crowd dials.
+          if (every(1100)) {
+            const nextCode = app.route.code === '01Kx' ? 'MI-04A' : '01Kx';
+            app.setRoute(nextCode);
+            app.setTraffic(nextCode === 'MI-04A' ? 1.5 : 1.0);
+            app.setCrowd(nextCode === 'MI-04A' ? 1.4 : 1.0);
+          }
           // Sweep the gaze across its whole clamped range.
           app.view.yawTarget = Math.sin(state.time / 7) * (78 * Math.PI) / 180;
           app.view.pitchTarget = Math.sin(state.time / 11) * 0.4;
@@ -220,10 +229,39 @@ async function soak(browser, url) {
   say(`- ${gate(state.dropped === 0, 'instance pool overflow')} instances dropped by full pools: ${state.dropped}`);
   say(`- ${gate(state.time >= 3599 && progress.distance >= loop, 'soak shorter than 60 min and one loop')} covers 60+ minutes and a full loop`);
 
+  // Explicitly verify live route switching (01Kx -> MI-04A -> 01Kx) keeps GPU memory flat.
+  const switchCheck = await page.evaluate(() => {
+    const app = window.__sakay;
+    const mem = () => ({ ...app.engine.renderer.info.memory });
+    app.setRoute('01Kx', 0);
+    app.engine.advance(0.1);
+    const m0 = mem();
+    app.setRoute('MI-04A');
+    app.engine.advance(0.1);
+    const m1 = mem();
+    app.setRoute('01Kx', 0);
+    app.engine.advance(0.1);
+    const m2 = mem();
+    return {
+      routeCount: app.routes.length,
+      flat: m0.geometries === m1.geometries && m1.geometries === m2.geometries && m0.textures === m1.textures && m1.textures === m2.textures,
+      m0: `${m0.geometries}/${m0.textures}`,
+      m1: `${m1.geometries}/${m1.textures}`,
+      m2: `${m2.geometries}/${m2.textures}`,
+    };
+  });
+  say(
+    `- ${gate(switchCheck.flat && switchCheck.routeCount === 53, 'route switch leaked GPU resources or missing routes')} ` +
+      `route switch 01Kx→MI-04A→01Kx (${switchCheck.routeCount} routes): ${switchCheck.m0} → ${switchCheck.m1} → ${switchCheck.m2}`,
+  );
+
   // Tear down and rebuild: nothing may survive a dispose.
   const cycles = await page.evaluate(async () => {
-    const [{ App }, { Route42E }] = await Promise.all([import('/src/App.ts'), import('/src/route/Route42E.ts')]);
-    const route = await Route42E.load('/data/route42e.json');
+    const [{ App }, { CebuRouteEngine }] = await Promise.all([
+      import('/src/App.ts'),
+      import('/src/route/CebuRouteEngine.ts'),
+    ]);
+    const routeEngine = await CebuRouteEngine.load('/', '01Kx');
     let app = window.__sakay;
     const { assets } = app;
     const out = [];
@@ -231,7 +269,7 @@ async function soak(browser, url) {
       const { info } = app.engine.renderer;
       app.dispose();
       const left = { ...info.memory };
-      app = new App(document.querySelector('#app'), document.querySelector('#hud'), route, assets);
+      app = new App(document.querySelector('#app'), document.querySelector('#hud'), routeEngine, assets);
       app.engine.pause();
       app.engine.advance(0.1);
       window.__sakay = app;
@@ -239,6 +277,7 @@ async function soak(browser, url) {
       out.push({ left: `${left.geometries}/${left.textures}`, rebuilt: `${geometries}/${textures}` });
     }
     app.dispose();
+    routeEngine.dispose();
     return out;
   });
   const clean = cycles.every((c) => c.left === '0/0' && c.rebuilt === `${first.geometries}/${first.textures}`);
@@ -265,7 +304,8 @@ async function frameRates(browser, url) {
             const app = window.__sakay;
             app.atmosphere.setMood(mood);
             app.atmosphere.set('astigmatism', dial);
-            app.physics.jumpTo(app.route.landmarks[4].s);
+            // Measure right on the 01Kx SRP coastal seafront (water + sky + city + cabin).
+            app.physics.jumpTo(app.route.length * 0.01);
           },
           [mood, dial],
         );

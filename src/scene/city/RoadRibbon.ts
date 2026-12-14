@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createRoutePose, type Route42E } from '../../route/Route42E';
+import { createRoutePose, type ActiveRoute, type CebuCoast } from '../../route/CebuRouteEngine';
 import { CABIN } from '../layout';
 import { canvasTexture } from '../materials';
 import { InstancePool } from './InstancePool';
@@ -25,23 +25,24 @@ interface Strip {
   left: number;
   right: number;
   y: number;
-  /** Skip rows crossing a junction. */
   breaks: boolean;
-  /** Only draw every other row (lane dashes). */
   dashed?: boolean;
+  /** Skip on bridge spans (where Bridges draws Jersey barriers & open steel railings). */
+  landOnly?: boolean;
   mesh: THREE.Mesh;
   geometry: THREE.BufferGeometry;
 }
 
 /**
- * Road, kerbs, sidewalks and markings following the real spline. Rebuilt only
- * when the jeep has moved a fair way, into preallocated buffers.
+ * Road, kerbs, sidewalks, bridge parapets and markings following the active Cebu route.
+ * Rebuilt in place into preallocated buffers, with zero GPU reallocations across route switches.
  */
 export class RoadRibbon {
   readonly material: THREE.MeshStandardMaterial;
   /** Arc positions of cross streets, sorted. */
   readonly junctions: number[] = [];
 
+  private route: ActiveRoute;
   private readonly strips: Strip[] = [];
   private readonly crossStreets: InstancePool;
   private readonly zebra: InstancePool;
@@ -51,8 +52,10 @@ export class RoadRibbon {
 
   constructor(
     parent: THREE.Object3D,
-    private readonly route: Route42E,
+    route: ActiveRoute,
+    private readonly coast: CebuCoast,
   ) {
+    this.route = route;
     const asphalt = asphaltTexture();
     this.material = new THREE.MeshStandardMaterial({ map: asphalt, color: '#b9b3ac', roughness: 0.9 });
     const flat = (color: string, roughness = 0.9) => new THREE.MeshStandardMaterial({ color, roughness });
@@ -68,6 +71,7 @@ export class RoadRibbon {
       y: number,
       breaks = false,
       dashed = false,
+      landOnly = false,
     ) => {
       const geometry = new THREE.BufferGeometry();
       const positions = new Float32Array(ROWS * 2 * 3);
@@ -81,14 +85,14 @@ export class RoadRibbon {
       const mesh = new THREE.Mesh(geometry, material);
       mesh.receiveShadow = true;
       parent.add(mesh);
-      this.strips.push({ left, right, y, breaks, dashed, mesh, geometry });
+      this.strips.push({ left, right, y, breaks, dashed, landOnly, mesh, geometry });
     };
 
     strip(this.material, LATERAL.roadLeft, LATERAL.roadRight, ROAD);
-    strip(yellow, LATERAL.roadRight, LATERAL.roadRight + 0.22, ROAD + 0.13, true);
-    strip(kerb, LATERAL.roadLeft - 0.22, LATERAL.roadLeft, ROAD + 0.13, true);
-    strip(pavement, LATERAL.roadRight + 0.22, LATERAL.sidewalkRight, ROAD + 0.12, true);
-    strip(pavement, LATERAL.sidewalkLeft, LATERAL.roadLeft - 0.22, ROAD + 0.12, true);
+    strip(yellow, LATERAL.roadRight, LATERAL.roadRight + 0.22, ROAD + 0.13, true, false, true);
+    strip(kerb, LATERAL.roadLeft - 0.22, LATERAL.roadLeft, ROAD + 0.13, true, false, true);
+    strip(pavement, LATERAL.roadRight + 0.22, LATERAL.sidewalkRight, ROAD + 0.12, true, false, true);
+    strip(pavement, LATERAL.sidewalkLeft, LATERAL.roadLeft - 0.22, ROAD + 0.12, true, false, true);
     strip(yellow, 2.3, 2.44, ROAD + 0.008, true);
     strip(paint, LATERAL.centre - 0.08, LATERAL.centre + 0.08, ROAD + 0.01, true, true);
 
@@ -100,15 +104,28 @@ export class RoadRibbon {
     this.findJunctions();
   }
 
+  /** Swaps the active route cleanly without reallocating any GPU buffers. */
+  setRoute(route: ActiveRoute): void {
+    this.route = route;
+    this.findJunctions();
+  }
+
   private findJunctions(): void {
+    this.junctions.length = 0;
     const candidates: number[] = [];
     for (let s = 0; s < this.route.length; s += ROW) {
       const k = Math.abs(this.route.kappaAt(s));
       if (k > 0.045 && k >= Math.abs(this.route.kappaAt(s - ROW)) && k >= Math.abs(this.route.kappaAt(s + ROW))) {
-        candidates.push(s);
+        this.route.pose(s, this.pose);
+        if (this.coast.isLand(this.pose.x, this.pose.z) && !this.route.onBridge(s, 14)) candidates.push(s);
       }
     }
-    candidates.push(...this.route.landmarks.map((m) => m.s).filter((s) => s > 20));
+    for (const stop of this.route.stops) {
+      if (stop.s > 20) {
+        this.route.pose(stop.s, this.pose);
+        if (this.coast.isLand(this.pose.x, this.pose.z) && !this.route.onBridge(stop.s, 14)) candidates.push(stop.s);
+      }
+    }
     candidates.sort((a, b) => a - b);
     for (const s of candidates) {
       if (this.junctions.length === 0 || s - this.junctions[this.junctions.length - 1]! > 28) this.junctions.push(s);
@@ -120,10 +137,14 @@ export class RoadRibbon {
   }
 
   rebuild(s: number, originX: number, originZ: number): void {
-    // Anchor rows to absolute stations so dashes don't crawl between rebuilds.
     const first = Math.floor((s - BEHIND) / ROW);
     const broken: boolean[] = [];
-    for (let row = 0; row < ROWS; row++) broken.push(this.nearJunction(this.route.wrap((first + row) * ROW)));
+    const onBridge: boolean[] = [];
+    for (let row = 0; row < ROWS; row++) {
+      const at = this.route.wrap((first + row) * ROW);
+      broken.push(this.nearJunction(at));
+      onBridge.push(this.route.onBridge(at));
+    }
 
     for (const strip of this.strips) {
       const position = strip.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -135,10 +156,11 @@ export class RoadRibbon {
         for (let side = 0; side < 2; side++) {
           const lateral = side === 0 ? strip.left : strip.right;
           this.route.offset(station, lateral, this.pose);
-          position.setXYZ(row * 2 + side, this.pose.x - originX, strip.y, this.pose.z - originZ);
+          position.setXYZ(row * 2 + side, this.pose.x - originX, strip.y + this.pose.y, this.pose.z - originZ);
           uv.setXY(row * 2 + side, lateral / 6, ((first + row) % 600) * (ROW / 8));
         }
         if (row === ROWS - 1) continue;
+        if (strip.landOnly && (onBridge[row] || onBridge[row + 1])) continue;
         if (strip.breaks && broken[row]) continue;
         if (strip.dashed && (first + row) % 2 !== 0) continue;
         const a = row * 2;
@@ -146,6 +168,7 @@ export class RoadRibbon {
         used += 6;
       }
       strip.geometry.setDrawRange(0, used);
+      strip.mesh.visible = used > 0;
       position.needsUpdate = true;
       uv.needsUpdate = true;
       index.needsUpdate = true;
@@ -157,13 +180,23 @@ export class RoadRibbon {
     for (const j of this.junctions) {
       const d = this.route.delta(s, j);
       if (d < -BEHIND || d > AHEAD) continue;
+      if (this.route.onBridge(j, 14)) continue;
       this.route.offset(j, LATERAL.centre, this.pose);
+      if (this.coast.isOverWater(this.pose.x, this.pose.z)) continue;
       const yaw = Math.PI - this.pose.heading;
-      this.crossStreets.add(this.pose.x - originX, ROAD - 0.006, this.pose.z - originZ, 34, 1, 11, yaw);
+      this.crossStreets.add(this.pose.x - originX, ROAD + this.pose.y - 0.006, this.pose.z - originZ, 34, 1, 11, yaw);
       for (const along of [-8, 8]) {
         for (let lateral = LATERAL.roadLeft + 0.8; lateral < LATERAL.roadRight - 0.4; lateral += 1.1) {
           this.route.offset(j + along, lateral, this.pose);
-          this.zebra.add(this.pose.x - originX, ROAD + 0.012, this.pose.z - originZ, 0.5, 1, 2.6, Math.PI - this.pose.heading);
+          this.zebra.add(
+            this.pose.x - originX,
+            ROAD + this.pose.y + 0.012,
+            this.pose.z - originZ,
+            0.5,
+            1,
+            2.6,
+            Math.PI - this.pose.heading,
+          );
         }
       }
     }

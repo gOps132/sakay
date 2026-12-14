@@ -66,15 +66,15 @@ const c = (hex: string) => new THREE.Color(hex);
 
 export const MOODS: Record<MoodId, MoodPreset> = {
   golden: {
-    sunElevation: 12.5, sunAzimuth: 71, scatter: 1, bloom: 1.05, haze: 1,
-    sunColor: c('#ffa544'), sunIntensity: 6.5, sunDisk: 1,
-    skyTop: c('#8aa3c8'), skyHorizon: c('#ffbd7a'), fogColor: c('#eead72'),
-    hemiSky: c('#ffd4a6'), hemiGround: c('#6e4230'), hemiIntensity: 0.74,
-    fillColor: c('#ffbe90'), fillIntensity: 0.24,
-    rimColor: c('#ffb058'), rimStrength: 2.6,
+    sunElevation: 15, sunAzimuth: 38, scatter: 0.52, bloom: 0.76, haze: 0.92,
+    sunColor: c('#ffa246'), sunIntensity: 5.0, sunDisk: 1,
+    skyTop: c('#446ca8'), skyHorizon: c('#ffab5e'), fogColor: c('#e29963'),
+    hemiSky: c('#ffd2a2'), hemiGround: c('#6e4230'), hemiIntensity: 0.78,
+    fillColor: c('#ffbe90'), fillIntensity: 0.26,
+    rimColor: c('#ffb058'), rimStrength: 2.2,
     ledColor: c('#ffd7a3'), ledIntensity: 0.14,
-    windowGlow: 0.04, streetlight: 0, rain: 0, dust: 1, envIntensity: 0.15,
-    exposure: 1, bloomThreshold: 0.8, vignetteColor: c('#2c1204'),
+    windowGlow: 0.04, streetlight: 0, rain: 0, dust: 0.85, envIntensity: 0.16,
+    exposure: 0.95, bloomThreshold: 0.9, vignetteColor: c('#2c1204'),
   },
   rainy: {
     sunElevation: 9, sunAzimuth: 62, scatter: 0.55, bloom: 1.05, haze: 1.45,
@@ -180,7 +180,7 @@ export class Atmosphere {
     // Soft bounce off the near wall, so faces opposite read as shapes, not holes.
     this.fill.position.set(-3, 1.6, 0.8);
 
-    this.sky = new THREE.Mesh(new THREE.SphereGeometry(250, 32, 20), createSkyMaterial());
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(1600, 32, 20), createSkyMaterial());
     this.sky.renderOrder = -1;
     this.sky.frustumCulled = false;
 
@@ -284,6 +284,8 @@ export class Atmosphere {
     (sky.uSunColor!.value as THREE.Color).copy(k.sunColor);
     (sky.uSunDir!.value as THREE.Vector3).copy(this.sunDir);
     sky.uSunDisk!.value = k.sunDisk * (0.25 + 0.75 * vis);
+    sky.uHeading!.value = this.heading;
+    sky.uNightGlow!.value = k.streetlight;
 
     this.film.uSunColor.value.copy(k.sunColor);
     this.film.uSunStrength.value = Math.min(1.6, k.sunIntensity * 0.2) * (0.25 + 0.75 * vis);

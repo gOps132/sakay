@@ -58,6 +58,7 @@ export class Passengers {
   private readonly driverHead = new Spring2(1.1, 0.4);
   private queue: { delay: number; run: () => void }[] = [];
   private time = 0;
+  private crowdFlow = 1.0;
 
   /** Figures not currently aboard. */
   private readonly free: Figure[] = [];
@@ -124,6 +125,40 @@ export class Passengers {
     return this.riders.length;
   }
 
+  /** Passenger flow multiplier: 0.00 (quiet sparse ride) to 2.00 (busy rush-hour flow). */
+  get crowd(): number {
+    return this.crowdFlow;
+  }
+
+  setCrowd(value: number): void {
+    this.crowdFlow = clamp(Number.isFinite(value) ? value : 1, 0, 2);
+    // Gently reconcile cabin occupancy immediately when the user tunes the slider.
+    const targetMax = Math.round(THREE.MathUtils.lerp(2, MAX_RIDERS, this.crowdFlow / 2));
+    const targetMin = Math.round(THREE.MathUtils.lerp(1, 10, this.crowdFlow / 2));
+    while (this.riders.length > targetMax) {
+      const idx = this.riders.findIndex((r) => (r.mode === 'seated' || r.mode === 'standing') && !r.leaving);
+      if (idx < 0) break;
+      const rider = this.riders[idx]!;
+      if (rider.seat) rider.seat.taken = false;
+      this.release(rider);
+      this.group.remove(rider.figure.root);
+      this.free.push(rider.figure);
+      this.riders.splice(idx, 1);
+    }
+    while (this.riders.length < targetMin && this.free.length > 0) {
+      const freeSeats = this.seats.filter((s) => !s.taken);
+      if (freeSeats.length > 0) {
+        this.addSeated(this.pick(freeSeats), this.pick(BEHAVIORS), {});
+      } else {
+        const freeStraps = this.straps.filter(
+          (s) => !s.held && Math.abs(s.z - VIEWER.z) > 0.85 && s.z > CABIN.doorBack + 0.4,
+        );
+        if (freeStraps.length === 0) break;
+        this.addStanding(this.pick(freeStraps));
+      }
+    }
+  }
+
   /** Frees the figures' bone textures; shared assets belong to the library. */
   dispose(): void {
     this.queue = [];
@@ -150,20 +185,24 @@ export class Passengers {
   }
 
   onDoorOpen(): void {
+    const flow = this.crowdFlow;
+    const minTarget = Math.round(THREE.MathUtils.lerp(1, MIN_RIDERS + 2, flow / 2));
+    const maxTarget = Math.round(THREE.MathUtils.lerp(3, MAX_RIDERS, flow / 2));
     const candidates = this.riders.filter((r) => (r.mode === 'seated' || r.mode === 'standing') && !r.leaving);
-    const crowded = this.riders.length >= MAX_RIDERS - 1;
-    const alighting = Math.min(candidates.length, crowded ? 2 : this.rng() < 0.5 ? 1 : 2);
+    const crowded = this.riders.length >= maxTarget - 1;
+    const baseAlight = flow < 0.15 ? (this.riders.length > maxTarget ? 1 : 0) : crowded ? Math.ceil(1 + flow) : this.rng() < 0.45 * flow ? 2 : 1;
+    const alighting = Math.min(candidates.length, baseAlight);
     for (let i = 0; i < alighting; i++) {
       const rider = candidates.splice(Math.floor(this.rng() * candidates.length), 1)[0]!;
       rider.leaving = true;
-      this.queue.push({ delay: 0.7 + i * 1.5, run: () => this.beginAlighting(rider) });
+      this.queue.push({ delay: 0.7 + i * 1.4, run: () => this.beginAlighting(rider) });
     }
 
     const after = this.riders.length - alighting;
-    let boarding = 1 + Math.floor(this.rng() * 3);
-    boarding = clamp(Math.max(boarding, MIN_RIDERS - after), 0, MAX_RIDERS - after);
+    let boarding = flow < 0.08 ? 0 : Math.round((0.5 + this.rng() * 2.2) * flow);
+    boarding = clamp(Math.max(boarding, minTarget - after), 0, Math.max(0, maxTarget - after));
     for (let i = 0; i < boarding; i++) {
-      this.queue.push({ delay: 2.6 + i * 1.35, run: () => this.board() });
+      this.queue.push({ delay: 2.4 + i * 1.25, run: () => this.board() });
     }
   }
 
