@@ -3,7 +3,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { JeepPhysics } from '../engine/JeepPhysics';
 import { clamp, damp, pick, randRange } from '../engine/Spring';
-import { createRoutePose, type Route42E } from '../route/Route42E';
+import { createRoutePose, type ActiveRoute, type CebuCoast } from '../route/CebuRouteEngine';
 import { InstancePool } from './city/InstancePool';
 import { LATERAL } from './city/RoadRibbon';
 import type { CityStreamer } from './CityStreamer';
@@ -84,6 +84,8 @@ const SKIN = ['#b9805a', '#a56c48', '#c9936b', '#8f5a3c', '#d3a47c'].map(color);
 const WHITE = color('#ffffff');
 
 const WALKERS = 70;
+const BASE_TRAFFIC_COUNT = 14;
+/** Preallocated 2× fleet so Traffic Density (0.00–2.00) scales smoothly with zero GPU reallocations. */
 const FLEET: [VehicleKind, Lane][] = [
   ['car', 'oncoming'],
   ['motorbike', 'oncoming'],
@@ -99,6 +101,21 @@ const FLEET: [VehicleKind, Lane][] = [
   ['car', 'overtaking'],
   ['motorbike', 'overtaking'],
   ['jeepney', 'leading'],
+  // Second half (activated when Traffic Density > 1.00)
+  ['car', 'oncoming'],
+  ['taxi', 'oncoming'],
+  ['motorbike', 'oncoming'],
+  ['jeepney', 'oncoming'],
+  ['motorbike', 'overtaking'],
+  ['car', 'overtaking'],
+  ['oldjeepney', 'oncoming'],
+  ['truck', 'oncoming'],
+  ['motorbike', 'oncoming'],
+  ['taxi', 'oncoming'],
+  ['car', 'oncoming'],
+  ['motorbike', 'overtaking'],
+  ['car', 'oncoming'],
+  ['jeepney', 'oncoming'],
 ];
 
 const LENGTH: Record<VehicleKind, number> = { car: 3.9, taxi: 3.9, motorbike: 1.9, truck: 6, jeepney: 6, oldjeepney: 5.6 };
@@ -125,12 +142,16 @@ export class StreetLife {
   private readonly sweep = new THREE.PointLight('#ffeccc', 0, 11, 1.4);
   private readonly pose = createRoutePose();
   private readonly scratch = new THREE.Vector3();
+  private route: ActiveRoute;
+  private trafficDensity = 1.0;
   private time = 0;
 
   constructor(
-    private readonly route: Route42E,
+    route: ActiveRoute,
     private readonly city: CityStreamer,
+    private readonly coast: CebuCoast,
   ) {
+    this.route = route;
     city.content.add(this.group);
     city.group.add(this.sweep);
 
@@ -211,6 +232,21 @@ export class StreetLife {
         hailer: false,
       });
     }
+  }
+
+  /** Switches to a new Cebu route cleanly with zero GPU allocations. */
+  setRoute(route: ActiveRoute, s: number): void {
+    this.route = route;
+    this.populate(s);
+  }
+
+  /** Traffic density multiplier: 0.00 (empty roads) to 2.00 (busy rush hour). */
+  get traffic(): number {
+    return this.trafficDensity;
+  }
+
+  setTraffic(value: number): void {
+    this.trafficDensity = clamp(Number.isFinite(value) ? value : 1, 0, 2);
   }
 
   /** Scatter everyone afresh around `s` (start-up and route jumps). */
@@ -296,7 +332,9 @@ export class StreetLife {
 
     let closest = Infinity;
     const { x: ox, y: oz } = this.city.origin;
-    for (const v of this.vehicles) {
+    const activeCount = Math.min(this.vehicles.length, Math.round(BASE_TRAFFIC_COUNT * this.trafficDensity));
+    for (let vi = 0; vi < activeCount; vi++) {
+      const v = this.vehicles[vi]!;
       const corner = this.route.kappaAt(v.s);
       const limit = Math.abs(corner) > 1e-3 ? Math.sqrt(2 / Math.abs(corner)) : Infinity;
       let speed = Math.min(v.speed, limit);
@@ -309,7 +347,7 @@ export class StreetLife {
       } else if (v.lane === 'overtaking') {
         speed = Math.max(speed, physics.speed + 2.5);
       }
-      speed = Math.min(speed, this.following(v, travel));
+      speed = Math.min(speed, this.following(v, travel, activeCount));
       v.pace = speed;
       v.s = this.route.wrap(v.s + travel * speed * dt);
 
@@ -363,14 +401,14 @@ export class StreetLife {
   }
 
   /** Speed limit set by whatever is just in front in the same line of travel. */
-  private following(v: Vehicle, travel: number): number {
+  private following(v: Vehicle, travel: number, activeCount: number): number {
     let limit = Infinity;
-    for (const other of this.vehicles) {
+    for (let i = 0; i < activeCount; i++) {
+      const other = this.vehicles[i]!;
       if (other === v || other.lane !== v.lane || Math.abs(other.lateral - v.lateral) > 1.3) continue;
       const gap = this.route.delta(v.s, other.s) * travel;
       const bumper = (LENGTH[v.kind] + LENGTH[other.kind]) / 2;
       if (gap <= 0 || gap > bumper + 5) continue;
-      // Already overlapping (a fresh arrival): drop back until clear.
       limit = Math.min(limit, gap < bumper ? other.pace * 0.5 : other.pace);
     }
     return limit;
@@ -378,11 +416,10 @@ export class StreetLife {
 
   private spawnWalker(w: Walker, jeepS: number, ds: number, index: number): void {
     let at = this.route.wrap(jeepS + ds);
-    // About a quarter wait in small clusters by the nearest landmark ahead.
     const waiting = index % 4 === 0;
     if (waiting) {
       let best = Infinity;
-      for (const mark of this.route.landmarks) {
+      for (const mark of this.route.stops) {
         const d = this.route.delta(at, mark.s + 16);
         if (Math.abs(d) < Math.abs(best)) best = d;
       }
@@ -419,6 +456,7 @@ export class StreetLife {
       w.hail = damp(w.hail, hailing ? 1 : 0, 4, dt);
 
       const pose = this.route.offset(w.s, w.lateral, this.pose);
+      if (this.coast.isOverWater(pose.x, pose.z)) return;
       // Walkers face along the road; those waiting turn toward it.
       const yaw =
         w.heading === 0

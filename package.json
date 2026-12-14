@@ -10,7 +10,7 @@
     "build:assets": "node scripts/build-assets.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "bake:route": "node scripts/bake-42e.mjs",
+    "bake:cebu": "node scripts/bake-cebu.mjs",
     "perf:soak": "node scripts/perf-soak.mjs"
   },
   "dependencies": {

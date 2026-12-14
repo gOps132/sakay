@@ -388,27 +388,65 @@ export function buildWheelWells(parent: THREE.Object3D): void {
   batch.flush(parent, 'wheel-well');
 }
 
+/** Repaints the overhead route signboard canvas in place (zero GPU allocations). */
+export function paintSignboard(texture: THREE.CanvasTexture, code: string, name: string): void {
+  const canvas = texture.image as HTMLCanvasElement;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.fillStyle = '#1b1612';
+  ctx.fillRect(0, 0, 1024, 192);
+  ctx.fillStyle = '#f2a81d';
+  ctx.fillRect(0, 0, 210, 192);
+  ctx.fillStyle = '#1b1612';
+  ctx.textAlign = 'center';
+  ctx.font = '900 40px system-ui, sans-serif';
+  ctx.fillText('MANGO', 105, 92);
+  ctx.fillText('JEEP', 105, 138);
+  ctx.fillStyle = '#fff1d2';
+  ctx.textAlign = 'left';
+  ctx.font = '800 66px system-ui, sans-serif';
+  ctx.fillText(`${code} · ${name.toUpperCase()}`, 236, 104, 766);
+  ctx.fillStyle = '#f2b24a';
+  ctx.font = '600 36px system-ui, sans-serif';
+  ctx.fillText('CEBU MODERN JEEPNEY  ·  SAKAY', 238, 158, 760);
+  texture.needsUpdate = true;
+}
+
+/** Repaints the tap-card reader LCD route code in place (zero GPU allocations). */
+export function paintCardReader(texture: THREE.CanvasTexture, code: string): void {
+  const canvas = texture.image as HTMLCanvasElement;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.fillStyle = '#10161a';
+  ctx.fillRect(0, 0, 128, 200);
+  ctx.strokeStyle = '#7fe8ff';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  for (let i = 1; i <= 3; i++) {
+    ctx.beginPath();
+    ctx.arc(46, 66, 10 + i * 14, -0.9, 0.9);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#7fe8ff';
+  ctx.beginPath();
+  ctx.arc(46, 66, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeRect(76, 40, 40, 52);
+  ctx.fillStyle = '#16301f';
+  ctx.fillRect(10, 118, 108, 56);
+  ctx.fillStyle = '#9dffb8';
+  ctx.textAlign = 'center';
+  ctx.font = '700 17px ui-monospace, monospace';
+  ctx.fillText(code, 64, 140, 98);
+  ctx.fillText('TAP CARD', 64, 164);
+  texture.needsUpdate = true;
+}
+
 /** Overhead route signboard above the windshield header, in the cab. */
-export function buildSignboard(parent: THREE.Object3D, kit: Kit): THREE.MeshStandardMaterial {
+export function buildSignboard(parent: THREE.Object3D, kit: Kit, code = '01Kx', name = 'SM Seaside – Parkmall'): THREE.MeshStandardMaterial {
   const { nose } = CABIN;
-  const map = canvasTexture(1024, 192, (ctx) => {
-    ctx.fillStyle = '#1b1612';
-    ctx.fillRect(0, 0, 1024, 192);
-    ctx.fillStyle = '#f2a81d';
-    ctx.fillRect(0, 0, 210, 192);
-    ctx.fillStyle = '#1b1612';
-    ctx.textAlign = 'center';
-    ctx.font = '900 40px system-ui, sans-serif';
-    ctx.fillText('MANGO', 105, 92);
-    ctx.fillText('JEEP', 105, 138);
-    ctx.fillStyle = '#fff1d2';
-    ctx.textAlign = 'left';
-    ctx.font = '800 76px system-ui, sans-serif';
-    ctx.fillText('42E · IT PARK – TALISAY', 236, 108, 770);
-    ctx.fillStyle = '#f2b24a';
-    ctx.font = '600 38px system-ui, sans-serif';
-    ctx.fillText('MANGO JEEP  ·  CEBU', 238, 160);
-  });
+  const map = canvasTexture(1024, 192, () => {});
+  paintSignboard(map, code, name);
   const lit = new THREE.MeshStandardMaterial({ map, emissive: '#ffffff', emissiveMap: map, emissiveIntensity: 0.5, roughness: 0.5 });
   const amber = new THREE.MeshStandardMaterial({ color: '#7a4a00', emissive: '#ffb02e', emissiveIntensity: 1.1 });
   const group = new THREE.Group();
@@ -426,7 +464,7 @@ export function buildSignboard(parent: THREE.Object3D, kit: Kit): THREE.MeshStan
 }
 
 /** AFCS tap-card validator on a stainless pedestal beside the front doorway. */
-export function buildCardReader(parent: THREE.Object3D, kit: Kit): void {
+export function buildCardReader(parent: THREE.Object3D, kit: Kit, code = '01Kx'): THREE.CanvasTexture {
   const { doorFront } = CABIN;
   const pedestal = new THREE.Group();
   pedestal.position.set(0.8, 0, doorFront + 0.1);
@@ -442,32 +480,8 @@ export function buildCardReader(parent: THREE.Object3D, kit: Kit): void {
   const slate = createRimMaterial({ color: '#2a2e33', roughness: 0.4 }, 0.8);
   const body = new THREE.Mesh(new RoundedBoxGeometry(0.115, 0.185, 0.04, 3, 0.012), slate);
   body.castShadow = true;
-  const map = canvasTexture(128, 200, (ctx) => {
-    ctx.fillStyle = '#10161a';
-    ctx.fillRect(0, 0, 128, 200);
-    // Contactless target: card and concentric NFC waves.
-    ctx.strokeStyle = '#7fe8ff';
-    ctx.lineWidth = 5;
-    ctx.lineCap = 'round';
-    for (let i = 1; i <= 3; i++) {
-      ctx.beginPath();
-      ctx.arc(46, 66, 10 + i * 14, -0.9, 0.9);
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#7fe8ff';
-    ctx.beginPath();
-    ctx.arc(46, 66, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeRect(76, 40, 40, 52);
-    // Status LCD.
-    ctx.fillStyle = '#16301f';
-    ctx.fillRect(10, 118, 108, 56);
-    ctx.fillStyle = '#9dffb8';
-    ctx.textAlign = 'center';
-    ctx.font = '700 17px ui-monospace, monospace';
-    ctx.fillText('42E', 64, 140);
-    ctx.fillText('TAP CARD', 64, 164);
-  });
+  const map = canvasTexture(128, 200, () => {});
+  paintCardReader(map, code);
   const screen = new THREE.Mesh(
     new THREE.PlaneGeometry(0.1, 0.156),
     new THREE.MeshStandardMaterial({ map, emissive: '#ffffff', emissiveMap: map, emissiveIntensity: 0.9, roughness: 0.3 }),
@@ -482,6 +496,7 @@ export function buildCardReader(parent: THREE.Object3D, kit: Kit): void {
   pedestal.name = 'card-reader';
   pedestal.add(head);
   parent.add(pedestal);
+  return map;
 }
 
 /** Fare box beside the driver's bulkhead: steel base, clear acrylic collection window. */

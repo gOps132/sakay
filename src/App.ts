@@ -3,17 +3,22 @@ import { SoundEngine } from './audio/SoundEngine';
 import { SeatedCamera } from './camera/SeatedCamera';
 import { DEFAULT_FPS, Engine, type EngineClient } from './engine/Engine';
 import { JeepPhysics } from './engine/JeepPhysics';
-import { createRoutePose, type Route42E } from './route/Route42E';
-import { Atmosphere } from './scene/Atmosphere';
+import {
+  createRoutePose,
+  type ActiveRoute,
+  type CebuRouteEngine,
+  type CebuRouteEntry,
+} from './route/CebuRouteEngine';
+import { Atmosphere, type MoodId } from './scene/Atmosphere';
+import type { AssetLibrary } from './scene/AssetLibrary';
 import { CityStreamer } from './scene/CityStreamer';
+import { InstancePool } from './scene/city/InstancePool';
 import { JeepInterior } from './scene/JeepInterior';
 import { Passengers } from './scene/Passengers';
-import type { AssetLibrary } from './scene/AssetLibrary';
-import { InstancePool } from './scene/city/InstancePool';
 import { PostFX } from './scene/PostFX';
 import { StreetLife, type StreetView } from './scene/StreetLife';
-import { Hud } from './ui/Hud';
 import { PAINT_DEFAULTS, type PainterlySettings } from './shaders/painterly';
+import { Hud } from './ui/Hud';
 import type { PerfSnapshot } from './ui/PerfHud';
 
 /** What is streamed in and what the last frame culled. */
@@ -47,56 +52,79 @@ export class App implements EngineClient {
   private readonly streetView: StreetView;
   private readonly frameCost = { calls: 0, triangles: 0 };
   private readonly viewProjection = new THREE.Matrix4();
+  private readonly pollPose = createRoutePose();
+  private simTime = 0;
+  private lastPollDistance = -999;
   /** Picks the crowd aboard; `?seed=123` replays one. */
   readonly seed = seedFromUrl();
 
   constructor(
     container: HTMLElement,
     hudRoot: HTMLElement,
-    readonly route: Route42E,
+    readonly routeEngine: CebuRouteEngine,
     readonly assets: AssetLibrary,
   ) {
+    const initialRoute = routeEngine.current;
+    const startS = initialRoute.wrap(initialRoute.seaStart * initialRoute.length);
+    const startPose = initialRoute.pose(startS, createRoutePose());
+
     this.engine = new Engine(container);
     this.engine.targetFps = fpsFromUrl();
-    // Mood sun bearings are set relative to the way the jeep faces leaving IT Park.
-    this.atmosphere = new Atmosphere(this.scene, this.engine.renderer, route.pose(0, createRoutePose()).heading);
-    // Physics reads cruise speed and sway straight from the live config.
-    this.physics = new JeepPhysics(this.atmosphere.config, route);
+    this.atmosphere = new Atmosphere(this.scene, this.engine.renderer, startPose.heading);
+    this.physics = new JeepPhysics(this.atmosphere.config, initialRoute, startS);
     this.interior = new JeepInterior(this.atmosphere.film, this.atmosphere.rainGlass);
+    this.interior.setRouteSign(initialRoute.code, initialRoute.name);
     this.passengers = new Passengers(this.interior.straps, assets, this.seed);
-    this.city = new CityStreamer(route, assets.landmarks);
-    this.street = new StreetLife(route, this.city);
+    this.city = new CityStreamer(initialRoute, routeEngine.coast);
+    this.street = new StreetLife(initialRoute, this.city, routeEngine.coast);
     this.street.populate(this.physics.s);
     this.streetView = { frustum: new THREE.Frustum(), sunDir: this.atmosphere.sunDir };
     this.view = new SeatedCamera(this.engine.renderer.domElement);
     this.scene.add(this.interior.group, this.passengers.group, this.city.group);
     this.post = new PostFX(this.engine.renderer, this.scene, this.view.camera, assets.clothUniforms);
     this.post.setPainterly({ ...PAINT_DEFAULTS, strength: painterlyFromUrl() });
-    // Totals across every pass of a frame, not just the last one.
     this.engine.renderer.info.autoReset = false;
 
-    this.hud = new Hud(hudRoot, this.atmosphere, this.sound, {
-      setMood: (mood) => this.atmosphere.setMood(mood),
-      lugar: () => {
-        this.sound.unlock();
-        this.physics.requestStop();
+    this.hud = new Hud(
+      hudRoot,
+      this.atmosphere,
+      this.sound,
+      {
+        setMood: (mood) => this.atmosphere.setMood(mood),
+        lugar: () => {
+          this.sound.unlock();
+          this.physics.requestStop();
+        },
+        recenter: () => this.view.recenter(),
+        setAnalog: (enabled) => {
+          this.post.analogFinish = enabled;
+        },
+        selectRoute: (code, fraction) => this.setRoute(code, fraction),
+        jumpTo: (s) => this.physics.jumpTo(s),
+        readPerf: () => this.perf,
+        targetFps: () => this.targetFps,
+        setTargetFps: (fps) => this.setTargetFps(fps),
+        painterly: this.painterly,
+        setPainterly: (values) => this.setPainterly(values),
+        traffic: () => this.traffic,
+        setTraffic: (v) => this.setTraffic(v),
+        crowd: () => this.crowd,
+        setCrowd: (v) => this.setCrowd(v),
       },
-      recenter: () => this.view.recenter(),
-      setAnalog: (enabled) => {
-        this.post.analogFinish = enabled;
-      },
-      jumpTo: (s) => this.physics.jumpTo(s),
-      readPerf: () => this.perf,
-      targetFps: () => this.targetFps,
-      setTargetFps: (fps) => this.setTargetFps(fps),
-      painterly: this.painterly,
-      setPainterly: (values) => this.setPainterly(values),
-    }, route);
+      routeEngine.coast,
+      routeEngine.routes,
+      initialRoute,
+    );
+
+    routeEngine.setBuildingsListener(() => {
+      this.city.invalidate();
+    });
 
     this.physics.on('warp', () => {
       this.passengers.onWarp();
       this.city.invalidate();
       this.street.populate(this.physics.s);
+      this.lastPollDistance = -999;
     });
 
     this.physics.on('lugar', () => this.sound.bell());
@@ -121,6 +149,57 @@ export class App implements EngineClient {
 
     this.prewarm();
     this.engine.start(this);
+  }
+
+  /** Active Cebu jeepney loop. */
+  get route(): ActiveRoute {
+    return this.routeEngine.current;
+  }
+
+  /** All 53 available Cebu jeepney routes. */
+  get routes(): readonly CebuRouteEntry[] {
+    return this.routeEngine.routes;
+  }
+
+  /** Switches immediately to any of the 53 Cebu routes with zero GPU memory leaks. */
+  setRoute(code: string, startFraction?: number): void {
+    const { route, startS } = this.routeEngine.selectRoute(code, startFraction);
+    this.city.setRoute(route);
+    this.street.setRoute(route, startS);
+    this.physics.setRoute(route, startS);
+    this.interior.setRouteSign(route.code, route.name);
+    this.hud.setRoute(route);
+    this.hud.toast(`${route.code} · ${route.name}`);
+    this.lastPollDistance = -999;
+  }
+
+  /** Switches the lighting/weather mood and syncs the HUD mood bar. */
+  setMood(mood: MoodId): void {
+    this.atmosphere.setMood(mood);
+    this.hud.syncMood();
+  }
+
+  /** Opens or closes the interactive 53-route Cebu map overlay. */
+  toggleMap(force?: boolean): boolean {
+    return this.hud.toggleMap(force);
+  }
+
+  get traffic(): number {
+    return this.street.traffic;
+  }
+
+  setTraffic(value: number): void {
+    this.street.setTraffic(value);
+    this.hud.syncTrafficCrowd();
+  }
+
+  get crowd(): number {
+    return this.passengers.crowd;
+  }
+
+  setCrowd(value: number): void {
+    this.passengers.setCrowd(value);
+    this.hud.syncTrafficCrowd();
   }
 
   /** Render cap in frames per second (0 = uncapped). The simulation does not depend on it. */
@@ -174,6 +253,7 @@ export class App implements EngineClient {
   }
 
   fixedUpdate(dt: number): void {
+    this.simTime += dt;
     this.physics.holdDoor = this.passengers.doorwayBusy;
     this.physics.step(dt);
     this.interior.step(dt, this.physics);
@@ -185,8 +265,15 @@ export class App implements EngineClient {
     const { physics, atmosphere } = this;
     const look = atmosphere.config;
     atmosphere.orientSun(physics.pose.heading);
-    this.city.update(elapsed, physics, look, atmosphere.sunDir);
-    // The camera moves first, so street life can be culled against this frame's view.
+    this.city.update(this.simTime, physics, look, atmosphere.sunDir);
+
+    // Poll background OSM corridor buildings ahead on non-prebaked routes.
+    if (physics.distance - this.lastPollDistance > 160) {
+      this.lastPollDistance = physics.distance;
+      this.route.pose(physics.s + 140, this.pollPose);
+      this.routeEngine.pollCorridorAhead(this.pollPose.x, this.pollPose.z);
+    }
+
     this.view.update(dt, physics);
     const camera = this.view.camera;
     camera.updateMatrixWorld();
@@ -240,14 +327,13 @@ export class App implements EngineClient {
   }
 
   /**
-   * Draws one frame with everything that can ever appear (hidden meshes, distant
-   * landmarks, every rider outfit), so GPU memory is flat from then on.
+   * Draws one frame with everything that can ever appear (hidden meshes, every rider outfit),
+   * so GPU memory is flat from then on.
    */
   private prewarm(): void {
     const wardrobe = this.assets.warmup();
     this.scene.add(wardrobe);
     this.passengers.stage(true);
-    this.city.stageLandmarks(true);
     const restore: [THREE.Object3D, boolean, boolean][] = [];
     this.scene.traverse((object) => {
       restore.push([object, object.visible, object.frustumCulled]);
@@ -259,7 +345,6 @@ export class App implements EngineClient {
       object.visible = visible;
       object.frustumCulled = culled;
     }
-    this.city.stageLandmarks(false);
     this.scene.remove(wardrobe);
     this.passengers.stage(false);
   }
