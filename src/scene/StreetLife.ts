@@ -361,22 +361,34 @@ export class StreetLife {
       const forward = v.lane !== 'oncoming';
       // Models face +Z; a compass heading ψ is a yaw of π − ψ.
       const yaw = Math.PI - pose.heading + (forward ? 0 : Math.PI);
+      // Match bridge elevation & road slope smoothly as vehicles climb/descend arches.
+      const slopePitch = -pose.slope * (forward ? 1 : -1);
       const turnRate = (forward ? corner : -corner) * speed * speed;
       const lean = v.kind === 'motorbike' ? clamp(turnRate / 9.8, -0.4, 0.4) : 0;
       const bounce = Math.sin(this.time * 9 + v.speed * 7) * 0.008 * Math.min(1, speed);
       const x = pose.x - ox;
+      const y = ROAD + pose.y + bounce;
       const z = pose.z - oz;
       const cabin = this.city.toCabin(pose.x, pose.z, this.scratch);
       const casts = this.canShade(cabin.x, cabin.z, view);
-      // The radius covers the headlight pool thrown ahead of the vehicle.
       const seen = this.onScreen(cabin.x, cabin.z, LENGTH[v.kind] / 2 + (night > 0.05 ? 9 : 2), view);
       if (seen || casts) {
         this.counts.vehicles++;
-        this.bodies[casts ? 0 : 1].get(v.kind)!.add(x, ROAD + bounce, z, 1, 1, 1, yaw, v.color, 0, lean);
-        this.lamps.get(v.kind)!.add(x, ROAD + bounce, z, 1, 1, 1, yaw, WHITE, 0, lean);
+        this.bodies[casts ? 0 : 1].get(v.kind)!.add(x, y, z, 1, 1, 1, yaw, v.color, slopePitch, lean);
+        this.lamps.get(v.kind)!.add(x, y, z, 1, 1, 1, yaw, WHITE, slopePitch, lean);
         if (night > 0.05) {
           const reach = LENGTH[v.kind] / 2 + 4;
-          this.beams.add(x + Math.sin(yaw) * reach, ROAD + 0.03, z + Math.cos(yaw) * reach, v.kind === 'motorbike' ? 1.1 : 2.2, 1, 8, yaw);
+          this.beams.add(
+            x + Math.sin(yaw) * reach,
+            ROAD + pose.y + 0.03,
+            z + Math.cos(yaw) * reach,
+            v.kind === 'motorbike' ? 1.1 : 2.2,
+            1,
+            8,
+            yaw,
+            WHITE,
+            slopePitch,
+          );
         }
       }
 
@@ -456,7 +468,7 @@ export class StreetLife {
       w.hail = damp(w.hail, hailing ? 1 : 0, 4, dt);
 
       const pose = this.route.offset(w.s, w.lateral, this.pose);
-      if (this.coast.isOverWater(pose.x, pose.z)) return;
+      if (this.coast.isOverWater(pose.x, pose.z) || this.route.onBridge(w.s, 4)) return;
       // Walkers face along the road; those waiting turn toward it.
       const yaw =
         w.heading === 0

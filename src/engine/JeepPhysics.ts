@@ -269,7 +269,9 @@ export class JeepPhysics {
     const idle = Math.sin(this.time * 62) * 0.00022;
 
     this.heaveSpring.step(dt, surface + idle);
-    this.pitchSpring.step(dt, this.accelLong * 0.0085);
+    // Gentle road-grade pitch feel while climbing and descending elevated bridge arches.
+    const gradePitch = clamp(this.pose.slope * 0.42, -0.055, 0.055);
+    this.pitchSpring.step(dt, this.accelLong * 0.0085 + gradePitch);
     this.rollSpring.step(dt, -this.lateral * 0.019 + surface * 0.6);
 
     if (moving < 0.15) return;

@@ -1,4 +1,4 @@
-import type { ActiveRoute, CebuCoast, CebuRouteEntry, RoutePose } from '../route/CebuRouteEngine';
+import { createRoutePose, type ActiveRoute, type CebuCoast, type CebuRouteEntry, type RoutePose } from '../route/CebuRouteEngine';
 
 export interface RouteMapActions {
   onSelectRoute(code: string): void;
@@ -207,7 +207,7 @@ export class RouteMap {
     this.activeHitPath.setAttribute('d', dParts.length > 1 ? `${dParts.join('')}Z` : '');
 
     // Render stop dots along active route.
-    const pose = { x: 0, z: 0, heading: 0, kappa: 0 };
+    const pose = createRoutePose();
     this.activeStopGroup.innerHTML = route.stops
       .slice(0, 24)
       .map((stop) => {

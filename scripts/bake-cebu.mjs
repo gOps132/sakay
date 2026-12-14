@@ -581,7 +581,112 @@ function findSeaStart(path, isLand) {
   return bestScore > 2 ? +(bestIdx / n).toFixed(4) : 0;
 }
 
-async function bakeStarterCorridor(code, name, outboundLatLng, inboundLatLng, stopsRaw, isLand, startAtZero = false) {
+/** Detects bridge spans from water crossings (coastline) + aligned OSM bridge segments. */
+function detectBridgeSpans(path, step, isLand, osmBridges) {
+  const n = path.length;
+  const flags = new Uint8Array(n); // 0=none, 1=osm_river, 2=osm_flyover, 3=water
+  const grid = new Grid(40);
+  for (const b of osmBridges) {
+    const mid = [(b.ax + b.bx) / 2, (b.az + b.bz) / 2];
+    grid.insert(mid, b);
+  }
+
+  for (let i = 0; i < n; i++) {
+    const p = path[i];
+    if (!isLand(p[0], p[1])) {
+      flags[i] = 3;
+      continue;
+    }
+    const nxt = path[(i + 1) % n];
+    const f = unit(sub(nxt, p));
+    let hit = 0;
+    grid.query(p, 26, (b) => {
+      if (hit === 2) return;
+      // Distance from p to bridge segment [a, b]
+      const abx = b.bx - b.ax;
+      const abz = b.bz - b.az;
+      const len2 = abx * abx + abz * abz || 1;
+      const t = Math.max(0, Math.min(1, ((p[0] - b.ax) * abx + (p[1] - b.az) * abz) / len2));
+      const d = Math.hypot(p[0] - (b.ax + abx * t), p[1] - (b.az + abz * t));
+      if (d > 16) return;
+      // Require direction alignment so roads passing *under* a flyover are not lifted.
+      const blen = Math.sqrt(len2);
+      const align = Math.abs((abx / blen) * f[0] + (abz / blen) * f[1]);
+      if (align < 0.62) return;
+      hit = Math.max(hit, b.flyover ? 2 : 1);
+    });
+    flags[i] = hit;
+  }
+
+  // Extract contiguous runs and merge runs within 40 m.
+  const rawRuns = [];
+  let i = 0;
+  while (i < n) {
+    if (!flags[i]) {
+      i++;
+      continue;
+    }
+    const start = i;
+    let maxFlag = flags[i];
+    let waterCount = flags[i] === 3 ? 1 : 0;
+    while (i < n && flags[i]) {
+      if (flags[i] > maxFlag) maxFlag = flags[i];
+      if (flags[i] === 3) waterCount++;
+      i++;
+    }
+    rawRuns.push({ start, end: i - 1, maxFlag, waterCount });
+  }
+
+  const gapSteps = Math.round(40 / step);
+  const merged = [];
+  for (const run of rawRuns) {
+    const prev = merged.at(-1);
+    if (prev && run.start - prev.end <= gapSteps) {
+      prev.end = run.end;
+      prev.maxFlag = Math.max(prev.maxFlag, run.maxFlag);
+      prev.waterCount += run.waterCount;
+    } else {
+      merged.push({ ...run });
+    }
+  }
+
+  const totalLen = n * step;
+  const spans = [];
+  for (const run of merged) {
+    const rawLen = (run.end - run.start + 1) * step;
+    if (rawLen < 14) continue;
+    const isWater = run.waterCount * step >= 12;
+    let kind;
+    let ramp;
+    let peakHeight;
+    if (isWater && rawLen >= 180) {
+      kind = 'channel';
+      ramp = 65;
+      peakHeight = Math.min(16, Math.max(12, 11.2 + rawLen / 145));
+    } else if (isWater || run.maxFlag === 1) {
+      kind = 'river';
+      ramp = 28;
+      peakHeight = Math.min(6.8, Math.max(4.4, 4.2 + rawLen / 55));
+    } else {
+      kind = 'flyover';
+      ramp = 34;
+      peakHeight = Math.min(7.2, Math.max(5.2, 5.0 + rawLen / 85));
+    }
+    const startS = Math.max(0, run.start * step - ramp);
+    const endS = Math.min(totalLen - 1, (run.end + 1) * step + ramp);
+    const prev = spans.at(-1);
+    if (prev && startS <= prev.endS + 20) {
+      prev.endS = Math.max(prev.endS, endS);
+      if (kind === 'channel') prev.kind = 'channel';
+      prev.peakHeight = Math.max(prev.peakHeight, peakHeight);
+    } else {
+      spans.push({ startS: +startS.toFixed(1), endS: +endS.toFixed(1), kind, peakHeight: +peakHeight.toFixed(1) });
+    }
+  }
+  return spans;
+}
+
+async function bakeStarterCorridor(code, name, outboundLatLng, inboundLatLng, stopsRaw, isLand, osmBridges, startAtZero = false) {
   console.log(`Starter corridor: ${code} (${name})`);
   const outbound = await densifyPath(`${code}-out`, outboundLatLng);
   const inbound = await densifyPath(`${code}-in`, inboundLatLng);
@@ -685,8 +790,11 @@ async function bakeStarterCorridor(code, name, outboundLatLng, inboundLatLng, st
     );
   }
 
+  const bridges = detectBridgeSpans(path, step, isLand, osmBridges);
   const seaStart = startAtZero ? 0 : findSeaStart(path, isLand);
-  console.log(`  ${code}: ${(length / 1000).toFixed(2)} km, ${buildings.length / 7} buildings, seaStart=${seaStart}`);
+  console.log(
+    `  ${code}: ${(length / 1000).toFixed(2)} km, ${buildings.length / 7} buildings, ${bridges.length} bridges, seaStart=${seaStart}`,
+  );
   return {
     code,
     name,
@@ -697,6 +805,7 @@ async function bakeStarterCorridor(code, name, outboundLatLng, inboundLatLng, st
     seaStart,
     path: path.flatMap((p) => [+p[0].toFixed(1), +p[1].toFixed(1)]),
     stops,
+    bridges,
     buildings,
   };
 }
@@ -707,7 +816,7 @@ async function main() {
   await mkdir(CACHE, { recursive: true });
   await mkdir(dirname(OUT_ROUTES), { recursive: true });
 
-  console.log('1/3 Coastline (Overpass natural=coastline)');
+  console.log('1/3 Coastline & OSM Bridges (Overpass)');
   const coastRaw = await overpass(
     `[out:json][timeout:60];way["natural"="coastline"](${COAST_BBOX.minLat},${COAST_BBOX.minLng},${COAST_BBOX.maxLat},${COAST_BBOX.maxLng});out geom;`,
     'cebu-coast-raw.json',
@@ -715,6 +824,33 @@ async function main() {
   const { landLatLng, landProj } = buildCoastPolygons(coastRaw);
   const isLand = makeLandTest(landProj);
   console.log(`  ${landLatLng.length} landmass polygons (${landLatLng.reduce((s, p) => s + p.length, 0)} vertices)`);
+
+  // Fetch Metro Cebu road bridges & viaducts (bridge=yes|viaduct|cantilever|cable_stayed|suspension, layer>0)
+  const bridgesRaw = await overpass(
+    `[out:json][timeout:45];way["highway"]["bridge"~"yes|viaduct|cantilever|cable_stayed|suspension"](10.20,123.80,10.42,124.03);out geom qt;`,
+    'cebu-bridges-raw.json',
+  );
+  const osmBridges = [];
+  const compactBridges = [];
+  for (const way of bridgesRaw.elements ?? []) {
+    if (!way.geometry || way.geometry.length < 2) continue;
+    const hw = way.tags?.highway ?? '';
+    if (['footway', 'steps', 'path', 'pedestrian', 'cycleway'].includes(hw)) continue;
+    const flyover =
+      way.tags?.bridge === 'viaduct' ||
+      /flyover|viaduct|skyway/i.test(way.tags?.name ?? '') ||
+      Number(way.tags?.layer ?? 0) >= 2;
+    for (let i = 0; i < way.geometry.length - 1; i++) {
+      const a = way.geometry[i];
+      const b = way.geometry[i + 1];
+      const pa = project(a.lat, a.lon);
+      const pb = project(b.lat, b.lon);
+      if (dist(pa, pb) < 2) continue;
+      osmBridges.push({ ax: pa[0], az: pa[1], bx: pb[0], bz: pb[1], flyover });
+      compactBridges.push([+pa[0].toFixed(0), +pa[1].toFixed(0), +pb[0].toFixed(0), +pb[1].toFixed(0), flyover ? 1 : 0]);
+    }
+  }
+  console.log(`  ${compactBridges.length} OSM road bridge segments`);
 
   // Distant island & ridge horizon bands (azimuth degrees 0=N 90=E, angular width, peak elevation deg, name)
   const horizonIslands = [
@@ -728,11 +864,12 @@ async function main() {
 
   const coastJson = {
     meta: {
-      attribution: 'Coastline © OpenStreetMap contributors (ODbL).',
+      attribution: 'Coastline & bridges © OpenStreetMap contributors (ODbL).',
       anchor: ANCHOR,
       bounds: COAST_BBOX,
     },
     land: landLatLng,
+    bridges: compactBridges,
     horizonIslands,
   };
   await writeFile(OUT_COAST, JSON.stringify(coastJson));
@@ -833,6 +970,7 @@ async function main() {
     r01kx.inbound,
     r01kx.stops,
     isLand,
+    osmBridges,
     true,
   );
   const starterMi04a = await bakeStarterCorridor(
@@ -842,6 +980,7 @@ async function main() {
     rMi04a.inbound,
     rMi04a.stops,
     isLand,
+    osmBridges,
     false,
   );
   const starterJson = {

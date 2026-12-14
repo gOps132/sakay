@@ -1,4 +1,4 @@
-import type { BuildingPrism, CebuCoast, CebuRouteEntry } from './CebuRouteEngine';
+import type { BuildingPrism, CebuCoast, CebuRouteEntry, CoastBridgeSegment } from './CebuRouteEngine';
 
 const DB_NAME = 'sakay-cebu-corridors';
 const DB_VERSION = 1;
@@ -19,6 +19,8 @@ interface CachedTile {
   key: string;
   /** Flat tuples [x, z, w, d, rot, h, kind]. */
   buildings: number[];
+  /** Compact OSM bridge segments [ax, az, bx, bz, isFlyover]. */
+  bridges?: CoastBridgeSegment[];
   ts: number;
 }
 
@@ -35,7 +37,7 @@ interface CachedPath {
  * Silently falls back to procedural coastal/urban impressions whenever offline or rate-limited.
  */
 export class CorridorFetcher {
-  private readonly memTiles = new Map<string, BuildingPrism[]>();
+  private readonly memTiles = new Map<string, { buildings: BuildingPrism[]; bridges: CoastBridgeSegment[] }>();
   private readonly memPaths = new Map<string, { outbound: [number, number][]; inbound: [number, number][] }>();
   private readonly attemptedTiles = new Set<string>();
   private readonly attemptedPaths = new Set<string>();
@@ -97,13 +99,13 @@ export class CorridorFetcher {
   }
 
   /**
-   * Requests real OSM buildings for the tile around `(worldX, worldZ)` if not already loaded.
-   * Non-blocking; calls `onBuildings` whenever cached or fetched footprints arrive.
+   * Requests real OSM buildings & bridge ways for the tile around `(worldX, worldZ)` if not already loaded.
+   * Non-blocking; calls `onTile` whenever cached or fetched footprints arrive.
    */
   requestTileAround(
     worldX: number,
     worldZ: number,
-    onBuildings: (prisms: BuildingPrism[]) => void,
+    onTile: (prisms: BuildingPrism[], bridges: CoastBridgeSegment[]) => void,
   ): void {
     if (this.disposed) return;
     const [lat, lng] = this.coast.unproject(worldX, worldZ);
@@ -113,27 +115,27 @@ export class CorridorFetcher {
 
     const mem = this.memTiles.get(key);
     if (mem) {
-      if (mem.length > 0) onBuildings(mem);
+      if (mem.buildings.length > 0 || mem.bridges.length > 0) onTile(mem.buildings, mem.bridges);
       return;
     }
     if (this.attemptedTiles.has(key) || this.busy) return;
     this.attemptedTiles.add(key);
 
-    void this.loadTile(key, ti, tj, onBuildings);
+    void this.loadTile(key, ti, tj, onTile);
   }
 
   private async loadTile(
     key: string,
     ti: number,
     tj: number,
-    onBuildings: (prisms: BuildingPrism[]) => void,
+    onTile: (prisms: BuildingPrism[], bridges: CoastBridgeSegment[]) => void,
   ): Promise<void> {
     const cached = await this.idbGet<CachedTile>(STORE_TILES, key);
     if (this.disposed) return;
     if (cached) {
-      const prisms = unpackBuildings(cached.buildings);
-      this.memTiles.set(key, prisms);
-      if (prisms.length > 0) onBuildings(prisms);
+      const entry = { buildings: unpackBuildings(cached.buildings), bridges: cached.bridges ?? [] };
+      this.memTiles.set(key, entry);
+      if (entry.buildings.length > 0 || entry.bridges.length > 0) onTile(entry.buildings, entry.bridges);
       return;
     }
 
@@ -152,7 +154,7 @@ export class CorridorFetcher {
     const nLat = ((ti + 1) * TILE_DEG + 0.0004).toFixed(4);
     const wLng = (tj * TILE_DEG - 0.0004).toFixed(4);
     const eLng = ((tj + 1) * TILE_DEG + 0.0004).toFixed(4);
-    const query = `[out:json][timeout:18];way["building"](${sLat},${wLng},${nLat},${eLng});out geom qt;`;
+    const query = `[out:json][timeout:18];(way["building"](${sLat},${wLng},${nLat},${eLng});way["highway"]["bridge"~"yes|viaduct|cantilever|cable_stayed|suspension"](${sLat},${wLng},${nLat},${eLng});way["highway"]["layer"~"^[1-9]"](${sLat},${wLng},${nLat},${eLng}););out geom qt;`;
 
     try {
       const url = OVERPASS_URLS[this.mirrorIndex % OVERPASS_URLS.length]!;
@@ -173,13 +175,27 @@ export class CorridorFetcher {
       if (this.disposed || controller.signal.aborted) return;
 
       const flat: number[] = [];
+      const bridges: CoastBridgeSegment[] = [];
       for (const way of data.elements ?? []) {
-        if (!way.geometry || way.geometry.length < 4) continue;
+        if (!way.geometry || way.geometry.length < 2) continue;
+        const tags = way.tags ?? {};
+        if (tags.highway && (tags.bridge || Number(tags.layer ?? 0) >= 1)) {
+          if (['footway', 'steps', 'path', 'pedestrian', 'cycleway'].includes(tags.highway)) continue;
+          const flyover = tags.bridge === 'viaduct' || Number(tags.layer ?? 0) >= 2 ? 1 : 0;
+          for (let i = 0; i < way.geometry.length - 1; i++) {
+            const pa = this.coast.project(way.geometry[i]!.lat, way.geometry[i]!.lon);
+            const pb = this.coast.project(way.geometry[i + 1]!.lat, way.geometry[i + 1]!.lon);
+            if (Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) < 2) continue;
+            bridges.push([Math.round(pa[0]), Math.round(pa[1]), Math.round(pb[0]), Math.round(pb[1]), flyover]);
+          }
+          continue;
+        }
+        if (!tags.building || way.geometry.length < 4) continue;
         const pts = way.geometry.map((g) => this.coast.project(g.lat, g.lon));
         const box = orientedBox(pts);
         if (!box || box.w * box.d < 16) continue;
         if (!this.coast.isLand(box.x, box.z)) continue;
-        const { h, kind } = estimateHeightKind(way.tags ?? {}, box.w * box.d, way.id);
+        const { h, kind } = estimateHeightKind(tags, box.w * box.d, way.id);
         flat.push(
           +box.x.toFixed(1),
           +box.z.toFixed(1),
@@ -190,10 +206,10 @@ export class CorridorFetcher {
           kind,
         );
       }
-      const prisms = unpackBuildings(flat);
-      this.memTiles.set(key, prisms);
-      void this.idbPut<CachedTile>(STORE_TILES, { key, buildings: flat, ts: Date.now() });
-      if (prisms.length > 0) onBuildings(prisms);
+      const entry = { buildings: unpackBuildings(flat), bridges };
+      this.memTiles.set(key, entry);
+      void this.idbPut<CachedTile>(STORE_TILES, { key, buildings: flat, bridges, ts: Date.now() });
+      if (entry.buildings.length > 0 || entry.bridges.length > 0) onTile(entry.buildings, entry.bridges);
     } catch {
       // Quietly fall back to procedural impressions on offline/CORS/rate-limit.
     } finally {

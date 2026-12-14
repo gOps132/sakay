@@ -19,6 +19,18 @@ export interface HorizonIsland {
   distKm: number;
 }
 
+export type BridgeKind = 'channel' | 'river' | 'flyover';
+
+export interface BridgeSpan {
+  startS: number;
+  endS: number;
+  kind: BridgeKind;
+  peakHeight: number;
+}
+
+/** Compact OSM bridge segment in flat-earth metres: [ax, az, bx, bz, isFlyover]. */
+export type CoastBridgeSegment = [number, number, number, number, number];
+
 export interface CebuCoastData {
   meta: {
     attribution: string;
@@ -27,6 +39,8 @@ export interface CebuCoastData {
   };
   /** Closed landmass polygons in [lat, lng]. */
   land: [number, number][][];
+  /** Compact Metro Cebu OSM road bridge segments in flat-earth metres. */
+  bridges?: CoastBridgeSegment[];
   horizonIslands: HorizonIsland[];
 }
 
@@ -76,6 +90,7 @@ export interface StarterCorridor {
   seaStart: number;
   path: number[];
   stops: RouteStop[];
+  bridges?: BridgeSpan[];
   /** Flat tuples [x, z, w, d, rot, h, kind]. */
   buildings: number[];
 }
@@ -92,9 +107,13 @@ export interface StarterCorridorsData {
 export interface RoutePose {
   x: number;
   z: number;
+  /** Bridge/viaduct elevation above ground level, metres (0 on flat streets). */
+  y: number;
   heading: number;
   /** 1/m, positive while turning right. */
   kappa: number;
+  /** Road pitch slope in radians (positive climbing uphill, negative descending). */
+  slope: number;
 }
 
 export interface BuildingPrism {
@@ -117,7 +136,7 @@ const TURN_RADIUS = 9;
 
 export const DEFAULT_ROUTE_CODE = '01Kx';
 
-export const createRoutePose = (): RoutePose => ({ x: 0, z: 0, heading: 0, kappa: 0 });
+export const createRoutePose = (): RoutePose => ({ x: 0, z: 0, y: 0, heading: 0, kappa: 0, slope: 0 });
 
 export function wrapAngle(a: number): number {
   return Math.atan2(Math.sin(a), Math.cos(a));
@@ -141,6 +160,7 @@ interface PolyBox {
 export class CebuCoast {
   readonly anchor: GeoAnchor;
   readonly landPolygons: [number, number][][] = [];
+  readonly bridgeSegments: readonly CoastBridgeSegment[];
   readonly horizonIslands: readonly HorizonIsland[];
   private readonly cosAnchor: number;
   private readonly boxes: PolyBox[] = [];
@@ -148,6 +168,7 @@ export class CebuCoast {
   constructor(readonly data: CebuCoastData) {
     this.anchor = data.meta.anchor;
     this.cosAnchor = Math.cos(this.anchor.lat * RAD);
+    this.bridgeSegments = data.bridges ?? [];
     this.horizonIslands = data.horizonIslands;
 
     for (const poly of data.land) {
@@ -233,11 +254,12 @@ export interface ActiveRouteConfig {
   seaStart: number;
   path: number[];
   stops: RouteStop[];
+  bridges: BridgeSpan[];
   buildings: BuildingPrism[];
   prebaked: boolean;
 }
 
-/** A drivable closed Cebu jeepney loop with pose/curvature queries and streaming buildings. */
+/** A drivable closed Cebu jeepney loop with pose/curvature/elevation queries and streaming buildings. */
 export class ActiveRoute {
   readonly code: string;
   readonly name: string;
@@ -252,6 +274,7 @@ export class ActiveRoute {
   readonly turnaround: number;
   readonly seaStart: number;
   readonly stops: RouteStop[];
+  readonly bridges: BridgeSpan[];
   readonly path: number[];
   readonly buildings: BuildingPrism[];
   readonly prebaked: boolean;
@@ -259,8 +282,10 @@ export class ActiveRoute {
 
   private readonly xs: Float64Array;
   private readonly zs: Float64Array;
+  private readonly ys: Float32Array;
   private readonly headings: Float64Array;
   private readonly curvature: Float32Array;
+  private readonly slopes: Float32Array;
   private readonly roadGrid = new Map<string, number[]>();
   private readonly buildingKeys = new Set<string>();
 
@@ -277,6 +302,7 @@ export class ActiveRoute {
     this.stops = config.stops.length > 0
       ? config.stops
       : [{ id: `${config.code}-0`, name: config.name, short: config.code, dir: 0, s: 0 }];
+    this.bridges = [...config.bridges];
     this.path = config.path;
     this.buildings = [...config.buildings];
     this.prebaked = config.prebaked;
@@ -290,8 +316,10 @@ export class ActiveRoute {
     this.step = this.length / n;
     this.xs = new Float64Array(n);
     this.zs = new Float64Array(n);
+    this.ys = new Float32Array(n);
     this.headings = new Float64Array(n);
     this.curvature = new Float32Array(n);
+    this.slopes = new Float32Array(n);
 
     for (let i = 0; i < n; i++) {
       this.xs[i] = config.path[i * 2]!;
@@ -311,6 +339,8 @@ export class ActiveRoute {
         (raw[(i - 2 + n) % n]! + 2 * raw[(i - 1 + n) % n]! + 3 * raw[i]! + 2 * raw[(i + 1) % n]! + raw[(i + 2) % n]!) / 9;
     }
 
+    this.bakeElevationProfile();
+
     const scratch = createRoutePose();
     for (let s = 0; s < this.length; s += this.step / 2) {
       this.offset(s, this.centre, scratch);
@@ -319,6 +349,80 @@ export class ActiveRoute {
       if (!cell) this.roadGrid.set(key, (cell = []));
       cell.push(scratch.x, scratch.z);
     }
+  }
+
+  /** Merges dynamically discovered OSM bridge segments onto this loop and updates elevations. */
+  mergeBridgeSegments(segments: readonly CoastBridgeSegment[], coast: CebuCoast): boolean {
+    if (segments.length === 0) return false;
+    const pts: Pt[] = [];
+    for (let i = 0; i < this.count; i++) pts.push([this.xs[i]!, this.zs[i]!]);
+    const detected = detectBridgeSpans(pts, this.step, coast, [...coast.bridgeSegments, ...segments]);
+    if (detected.length <= this.bridges.length) return false;
+    this.bridges.length = 0;
+    this.bridges.push(...detected);
+    this.bakeElevationProfile();
+    this.buildingVersion++;
+    return true;
+  }
+
+  private bakeElevationProfile(): void {
+    const n = this.count;
+    this.ys.fill(0);
+    for (const span of this.bridges) {
+      const spanLen = span.endS - span.startS;
+      if (spanLen < 12) continue;
+      const i0 = Math.max(0, Math.floor(span.startS / this.step));
+      const i1 = Math.min(n - 1, Math.ceil(span.endS / this.step));
+      for (let i = i0; i <= i1; i++) {
+        const s = i * this.step;
+        if (s <= span.startS || s >= span.endS) continue;
+        const u = (s - span.startS) / spanLen;
+        let profile: number;
+        if (spanLen > 240) {
+          // Long channel bridge: smooth Hermite climb (22%), majestic arched span across the sea (56%), smooth descent (22%).
+          const ramp = 0.22;
+          if (u < ramp) {
+            const t = u / ramp;
+            profile = t * t * (3 - 2 * t) * 0.86;
+          } else if (u > 1 - ramp) {
+            const t = (1 - u) / ramp;
+            profile = t * t * (3 - 2 * t) * 0.86;
+          } else {
+            const mid = (u - ramp) / (1 - 2 * ramp);
+            profile = 0.86 + 0.14 * Math.sin(mid * Math.PI);
+          }
+        } else {
+          // Graceful raised-cosine arch for river bridges & flyovers.
+          profile = 0.5 * (1 - Math.cos(Math.PI * 2 * u));
+        }
+        const h = span.peakHeight * profile;
+        if (h > this.ys[i]!) this.ys[i] = h;
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      const a = (i - 1 + n) % n;
+      const b = (i + 1) % n;
+      this.slopes[i] = Math.atan2(this.ys[b]! - this.ys[a]!, 2 * this.step);
+    }
+  }
+
+  /** Returns the active bridge span containing `s`, or null on flat ground. */
+  bridgeAt(s: number): BridgeSpan | null {
+    const wrapped = this.wrap(s);
+    for (let i = 0; i < this.bridges.length; i++) {
+      const b = this.bridges[i]!;
+      if (wrapped >= b.startS && wrapped <= b.endS) return b;
+    }
+    return null;
+  }
+
+  onBridge(s: number, margin = 0): boolean {
+    const wrapped = this.wrap(s);
+    for (let i = 0; i < this.bridges.length; i++) {
+      const b = this.bridges[i]!;
+      if (wrapped >= b.startS - margin && wrapped <= b.endS + margin) return true;
+    }
+    return false;
   }
 
   /** Appends streamed OSM buildings (deduped & road-cleared) and bumps `buildingVersion`. */
@@ -353,8 +457,10 @@ export class ActiveRoute {
     const t = u - Math.floor(u);
     out.x = this.xs[i]! + (this.xs[j]! - this.xs[i]!) * t;
     out.z = this.zs[i]! + (this.zs[j]! - this.zs[i]!) * t;
+    out.y = this.ys[i]! + (this.ys[j]! - this.ys[i]!) * t;
     out.heading = this.headings[i]! + wrapAngle(this.headings[j]! - this.headings[i]!) * t;
     out.kappa = this.curvature[i]! + (this.curvature[j]! - this.curvature[i]!) * t;
+    out.slope = this.slopes[i]! + (this.slopes[j]! - this.slopes[i]!) * t;
     return out;
   }
 
@@ -500,13 +606,15 @@ export class CebuRouteEngine {
     return { route, startS };
   }
 
-  /** Called as the jeep moves; streams nearby real OSM building tiles for non-prebaked routes. */
+  /** Called as the jeep moves; streams nearby real OSM building & bridge tiles for non-prebaked routes. */
   pollCorridorAhead(x: number, z: number): void {
     const route = this.currentRoute;
     if (route.prebaked) return;
-    this.fetcher.requestTileAround(x, z, (prisms) => {
+    this.fetcher.requestTileAround(x, z, (prisms, bridgeSegments) => {
       if (this.currentRoute !== route) return;
-      if (route.addBuildings(prisms) > 0) this.onBuildingsUpdate?.();
+      let changed = route.addBuildings(prisms) > 0;
+      if (bridgeSegments.length > 0 && route.mergeBridgeSegments(bridgeSegments, this.coast)) changed = true;
+      if (changed) this.onBuildingsUpdate?.();
     });
   }
 
@@ -523,6 +631,12 @@ export class CebuRouteEngine {
 
     const pre = this.starter.corridors[entry.code];
     if (pre) {
+      const prePts: Pt[] = [];
+      for (let i = 0; i < pre.path.length; i += 2) prePts.push([pre.path[i]!, pre.path[i + 1]!]);
+      const bridges =
+        pre.bridges && pre.bridges.length > 0
+          ? pre.bridges
+          : detectBridgeSpans(prePts, pre.length / (pre.path.length / 2), this.coast, this.coast.bridgeSegments);
       const built = new ActiveRoute({
         code: entry.code,
         name: entry.name,
@@ -535,6 +649,7 @@ export class CebuRouteEngine {
         seaStart: pre.seaStart,
         path: pre.path,
         stops: pre.stops,
+        bridges,
         buildings: unpackBuildings(pre.buildings),
         prebaked: true,
       });
@@ -713,6 +828,8 @@ function buildInstantLoop(entry: CebuRouteEntry, coast: CebuCoast, attribution: 
   }
   stops.sort((a, b) => a.s - b.s);
 
+  const bridges = detectBridgeSpans(pathPts, step, coast, coast.bridgeSegments);
+
   return new ActiveRoute({
     code: entry.code,
     name: entry.name,
@@ -725,7 +842,134 @@ function buildInstantLoop(entry: CebuRouteEntry, coast: CebuCoast, attribution: 
     seaStart: entry.seaStart,
     path: pathPts.flatMap((p) => [+p[0].toFixed(1), +p[1].toFixed(1)]),
     stops,
+    bridges,
     buildings: [],
     prebaked: false,
   });
+}
+
+/**
+ * Automatic bridge span detection for any Cebu route (offline & dynamic):
+ * combines coastline water-crossings with direction-aligned OSM bridge segments,
+ * merging adjacent spans within ~40 m into smooth elevated arches.
+ */
+function detectBridgeSpans(
+  path: readonly Pt[],
+  step: number,
+  coast: CebuCoast,
+  osmBridges: readonly CoastBridgeSegment[],
+): BridgeSpan[] {
+  const n = path.length;
+  if (n < 4) return [];
+  const flags = new Uint8Array(n); // 0=none, 1=river, 2=flyover, 3=water
+  const CELL = 48;
+  const grid = new Map<string, CoastBridgeSegment[]>();
+  for (const seg of osmBridges) {
+    const mx = (seg[0] + seg[2]) / 2;
+    const mz = (seg[1] + seg[3]) / 2;
+    const key = `${Math.floor(mx / CELL)},${Math.floor(mz / CELL)}`;
+    let bucket = grid.get(key);
+    if (!bucket) grid.set(key, (bucket = []));
+    bucket.push(seg);
+  }
+
+  for (let i = 0; i < n; i++) {
+    const p = path[i]!;
+    if (coast.isOverWater(p[0], p[1])) {
+      flags[i] = 3;
+      continue;
+    }
+    const nxt = path[(i + 1) % n]!;
+    const f = unit(sub(nxt, p));
+    let hit = 0;
+    const cx0 = Math.floor((p[0] - 26) / CELL);
+    const cx1 = Math.floor((p[0] + 26) / CELL);
+    const cz0 = Math.floor((p[1] - 26) / CELL);
+    const cz1 = Math.floor((p[1] + 26) / CELL);
+    for (let cx = cx0; cx <= cx1 && hit < 2; cx++) {
+      for (let cz = cz0; cz <= cz1 && hit < 2; cz++) {
+        const bucket = grid.get(`${cx},${cz}`);
+        if (!bucket) continue;
+        for (const seg of bucket) {
+          const abx = seg[2] - seg[0];
+          const abz = seg[3] - seg[1];
+          const len2 = abx * abx + abz * abz || 1;
+          const t = Math.max(0, Math.min(1, ((p[0] - seg[0]) * abx + (p[1] - seg[1]) * abz) / len2));
+          const d = Math.hypot(p[0] - (seg[0] + abx * t), p[1] - (seg[1] + abz * t));
+          if (d > 16) continue;
+          const blen = Math.sqrt(len2);
+          const align = Math.abs((abx / blen) * f[0] + (abz / blen) * f[1]);
+          if (align < 0.62) continue;
+          hit = Math.max(hit, seg[4] ? 2 : 1);
+        }
+      }
+    }
+    flags[i] = hit;
+  }
+
+  const rawRuns: { start: number; end: number; maxFlag: number; waterCount: number }[] = [];
+  let i = 0;
+  while (i < n) {
+    if (!flags[i]) {
+      i++;
+      continue;
+    }
+    const start = i;
+    let maxFlag = flags[i]!;
+    let waterCount = flags[i] === 3 ? 1 : 0;
+    while (i < n && flags[i]) {
+      if (flags[i]! > maxFlag) maxFlag = flags[i]!;
+      if (flags[i] === 3) waterCount++;
+      i++;
+    }
+    rawRuns.push({ start, end: i - 1, maxFlag, waterCount });
+  }
+
+  const gapSteps = Math.round(40 / step);
+  const merged: typeof rawRuns = [];
+  for (const run of rawRuns) {
+    const prev = merged[merged.length - 1];
+    if (prev && run.start - prev.end <= gapSteps) {
+      prev.end = run.end;
+      prev.maxFlag = Math.max(prev.maxFlag, run.maxFlag);
+      prev.waterCount += run.waterCount;
+    } else {
+      merged.push({ ...run });
+    }
+  }
+
+  const totalLen = n * step;
+  const spans: BridgeSpan[] = [];
+  for (const run of merged) {
+    const rawLen = (run.end - run.start + 1) * step;
+    if (rawLen < 14) continue;
+    const isWater = run.waterCount * step >= 12;
+    let kind: BridgeKind;
+    let ramp: number;
+    let peakHeight: number;
+    if (isWater && rawLen >= 180) {
+      kind = 'channel';
+      ramp = 65;
+      peakHeight = Math.min(16, Math.max(12, 11.2 + rawLen / 145));
+    } else if (isWater || run.maxFlag === 1) {
+      kind = 'river';
+      ramp = 28;
+      peakHeight = Math.min(6.8, Math.max(4.4, 4.2 + rawLen / 55));
+    } else {
+      kind = 'flyover';
+      ramp = 34;
+      peakHeight = Math.min(7.2, Math.max(5.2, 5.0 + rawLen / 85));
+    }
+    const startS = Math.max(0, run.start * step - ramp);
+    const endS = Math.min(totalLen - 1, (run.end + 1) * step + ramp);
+    const prev = spans[spans.length - 1];
+    if (prev && startS <= prev.endS + 20) {
+      prev.endS = Math.max(prev.endS, endS);
+      if (kind === 'channel') prev.kind = 'channel';
+      prev.peakHeight = Math.max(prev.peakHeight, peakHeight);
+    } else {
+      spans.push({ startS, endS, kind, peakHeight });
+    }
+  }
+  return spans;
 }

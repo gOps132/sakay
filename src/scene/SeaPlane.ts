@@ -84,9 +84,10 @@ export class SeaPlane {
     look: SeaLook,
     sunDir: THREE.Vector3,
   ): void {
-    // Keep landmass and seawall anchored cleanly to floating origin (zero geometry rebuilds).
+    // Keep landmass, seawall & ocean height aligned below the jeep (drops cleanly as jeep climbs a bridge!).
     this.landMesh.position.set(-origin.x, LAND_LEVEL, -origin.y);
     this.seawallMesh.position.set(-origin.x, 0, -origin.y);
+    this.waterMesh.position.y = SEA_LEVEL - jeep.y;
 
     const u = this.waterMesh.material.uniforms;
     u.uTime!.value = simTime;

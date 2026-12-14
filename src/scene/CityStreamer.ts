@@ -7,6 +7,7 @@ import {
   type BuildingPrism,
   type CebuCoast,
 } from '../route/CebuRouteEngine';
+import { Bridges } from './city/Bridges';
 import { BucketedPool, InstancePool, hash, type CorridorFrame } from './city/InstancePool';
 import { facadeMaterial, facadeUniforms } from './city/materials';
 import { LATERAL, RoadRibbon } from './city/RoadRibbon';
@@ -115,6 +116,7 @@ export class CityStreamer {
   /** Floating origin: keeps GPU coordinates small across any Cebu route loop. */
   readonly origin = new THREE.Vector2();
   readonly road: RoadRibbon;
+  readonly bridges: Bridges;
   readonly sea: SeaPlane;
 
   private route: ActiveRoute;
@@ -168,6 +170,7 @@ export class CityStreamer {
 
     this.sea = new SeaPlane(coast, this.turn, this.content);
     this.road = new RoadRibbon(this.content, route, coast);
+    this.bridges = new Bridges(this.content, route);
     this.indexBuildings();
 
     const geometry = <T extends THREE.BufferGeometry>(g: T): T => (this.geometries.push(g), g);
@@ -234,6 +237,7 @@ export class CityStreamer {
     this.wires = bucketed(sag, metal, 200, true);
     this.lampGlows = single(box, this.lampGlass, 120);
     this.plazaGlows = single(blob, this.plazaGlass, 300);
+    this.pools.push(...this.bridges.instancePools);
 
     this.group.add(...this.lampLights);
     this.rainStreaks = this.buildRain();
@@ -244,6 +248,7 @@ export class CityStreamer {
   setRoute(route: ActiveRoute): void {
     this.route = route;
     this.road.setRoute(route);
+    this.bridges.setRoute(route);
     this.indexBuildings();
     this.invalidate();
   }
@@ -259,11 +264,11 @@ export class CityStreamer {
       this.rebuild(physics.s);
     }
 
-    // The cabin is static, so the world turns, slides and bounces around it.
+    // The cabin is static, so the world turns, slides, elevates (on bridges) and bounces around it.
     this.sway.position.y = -physics.heave;
     this.sway.rotation.set(-physics.pitch * 0.5, 0, -physics.roll * 0.7);
     this.turn.rotation.y = jeep.heading;
-    this.content.position.set(this.origin.x - jeep.x, 0, this.origin.y - jeep.z);
+    this.content.position.set(this.origin.x - jeep.x, -jeep.y, this.origin.y - jeep.z);
     this.sea.update(simTime, this.origin, jeep, look, sunDir);
     this.gateShadows(sunDir);
 
@@ -295,7 +300,12 @@ export class CityStreamer {
   }
 
   dispose(): void {
-    for (const pool of this.pools) pool.dispose();
+    // Bridges owns its own pools; remove them from this.pools before disposing so nothing double-disposes.
+    const bridgeSet = new Set(this.bridges.instancePools);
+    for (const pool of this.pools) {
+      if (!bridgeSet.has(pool)) pool.dispose();
+    }
+    this.bridges.dispose();
     this.road.dispose();
     this.sea.dispose();
     for (const geometry of this.geometries) geometry.dispose();
@@ -379,13 +389,15 @@ export class CityStreamer {
     this.occluders = [];
     this.lamps = [];
     this.counts.near = this.counts.mid = this.counts.far = 0;
-    for (const p of this.pools) p.begin();
+    const bridgeSet = new Set(this.bridges.instancePools);
+    for (const p of this.pools) if (!bridgeSet.has(p)) p.begin();
 
     this.road.rebuild(s, jx, jz);
+    this.bridges.rebuild(s, jx, jz);
     this.streamBuildings(cx, cz, jx, jz);
     this.streamRoadside(s, jx, jz);
 
-    for (const p of this.pools) p.commit();
+    for (const p of this.pools) if (!bridgeSet.has(p)) p.commit();
   }
 
   private tierAt(x: number, z: number): Tier {
@@ -409,7 +421,16 @@ export class CityStreamer {
       if (Math.hypot(b.x - jx, b.z - jz) < REACH) found.push(b);
     });
     found.sort((a, b) => (a.x - jx) ** 2 + (a.z - jz) ** 2 - ((b.x - jx) ** 2 + (b.z - jz) ** 2));
-    for (const b of found) this.building(b, Math.hypot(b.x - jx, b.z - jz));
+    for (const b of found) {
+      if (
+        this.route.bridges.length > 0 &&
+        !this.route.isClearOfRoad(b.x, b.z, 11.5) &&
+        this.route.onBridge(this.route.nearestS(b.x, b.z).s, 8)
+      ) {
+        continue;
+      }
+      this.building(b, Math.hypot(b.x - jx, b.z - jz));
+    }
   }
 
   private building(b: BuildingPrism, distance: number): void {
@@ -495,10 +516,11 @@ export class CityStreamer {
       const at = k * STATION;
       const junction = this.road.nearJunction(at, 8);
       this.route.pose(at, this.pose);
+      const onBridge = this.route.onBridge(at, 6);
       const overWater = this.coast.isOverWater(this.pose.x, this.pose.z);
       const near = Math.hypot(this.pose.x - jx, this.pose.z - jz) < 110;
 
-      if (!overWater) {
+      if (!overWater && !onBridge) {
         const rightX = Math.cos(this.pose.heading);
         const rightZ = Math.sin(this.pose.heading);
         const seaRight = this.coast.seaDistanceAlong(this.pose.x, this.pose.z, rightX, rightZ, 120);
@@ -533,7 +555,7 @@ export class CityStreamer {
 
     for (const stop of this.route.stops) {
       const d = this.route.delta(s, stop.s);
-      if (d > -90 && d < 200) {
+      if (d > -90 && d < 200 && !this.route.onBridge(stop.s + 16, 10)) {
         this.route.offset(stop.s + 16, LATERAL.sidewalkRight, this.pose2);
         if (this.coast.isLand(this.pose2.x, this.pose2.z)) this.stopShed(stop.s + 16);
       }
@@ -666,16 +688,17 @@ export class CityStreamer {
     const lateral = side > 0 ? LATERAL.roadRight + 0.45 : LATERAL.roadLeft - 0.45;
     const base = this.route.offset(at + 4, lateral, this.pose2);
     const x = base.x - this.origin.x;
+    const y = ROAD + base.y;
     const z = base.z - this.origin.y;
     const ix = -side * Math.cos(base.heading);
     const iz = -side * Math.sin(base.heading);
     const yaw = -base.heading;
     const tier = this.tierAt(base.x, base.z);
     if (tier !== 2) {
-      this.tiers[tier].poles.add(x, ROAD + 3, z, 0.07, 6, 0.07);
-      this.tiers[tier].bars.add(x + ix * 0.6, ROAD + 5.95, z + iz * 0.6, 1.25, 0.08, 0.08, yaw);
+      this.tiers[tier].poles.add(x, y + 3, z, 0.07, 6, 0.07);
+      this.tiers[tier].bars.add(x + ix * 0.6, y + 5.95, z + iz * 0.6, 1.25, 0.08, 0.08, yaw);
     }
-    this.lampGlows.add(x + ix * 1.2, ROAD + 5.86, z + iz * 1.2, 0.42, 0.14, 0.24, yaw);
+    this.lampGlows.add(x + ix * 1.2, y + 5.86, z + iz * 1.2, 0.42, 0.14, 0.24, yaw);
     this.lamps.push({ x: base.x + ix * 1.2, z: base.z + iz * 1.2, side: side > 0 ? 0 : 1 });
   }
 
