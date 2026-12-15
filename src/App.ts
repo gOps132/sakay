@@ -91,10 +91,7 @@ export class App implements EngineClient {
       this.sound,
       {
         setMood: (mood) => this.atmosphere.setMood(mood),
-        lugar: () => {
-          this.sound.unlock();
-          this.physics.requestStop();
-        },
+        togglePause: () => this.togglePause(),
         recenter: () => this.view.recenter(),
         setAnalog: (enabled) => {
           this.post.analogFinish = enabled;
@@ -127,7 +124,6 @@ export class App implements EngineClient {
       this.lastPollDistance = -999;
     });
 
-    this.physics.on('lugar', () => this.sound.bell());
     this.physics.on('bump', (strength) => {
       this.interior.jolt(strength);
       this.passengers.jolt(strength);
@@ -149,6 +145,16 @@ export class App implements EngineClient {
 
     this.prewarm();
     this.engine.start(this);
+  }
+
+  private paused = false;
+  private rideElapsed = 0;
+
+  togglePause(): void {
+    this.paused = !this.paused;
+    this.sound.setPaused(this.paused);
+    this.hud.setPaused(this.paused);
+    if (!this.paused) this.hud.setRideStatus(this.physics.speedKmh, this.physics.state === 'STOPPED_DOOR_OPEN');
   }
 
   /** Active Cebu jeepney loop. */
@@ -253,16 +259,21 @@ export class App implements EngineClient {
   }
 
   fixedUpdate(dt: number): void {
+    // Looking around stays responsive even when the ride clock is stopped.
+    this.view.stepLook(dt);
+    if (this.paused) return;
     this.simTime += dt;
     this.physics.holdDoor = this.passengers.doorwayBusy;
     this.physics.step(dt, this.street.speedLimit(this.physics), this.street.canAdvance);
     this.street.step(dt, this.physics);
     this.interior.step(dt, this.physics);
     this.passengers.step(dt, this.physics);
-    this.view.step(dt, this.physics);
+    this.view.stepBody(dt, this.physics);
   }
 
-  update(dt: number, elapsed: number): void {
+  update(dt: number): void {
+    const rideDt = this.paused ? 0 : dt;
+    this.rideElapsed += rideDt;
     const { physics, atmosphere } = this;
     const look = atmosphere.config;
     atmosphere.orientSun(physics.pose.heading);
@@ -275,25 +286,25 @@ export class App implements EngineClient {
       this.routeEngine.pollCorridorAhead(this.pollPose.x, this.pollPose.z);
     }
 
-    this.view.update(dt, physics);
+    this.view.update(dt, physics, rideDt);
     const camera = this.view.camera;
     camera.updateMatrixWorld();
     this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.streetView.frustum.setFromProjectionMatrix(this.viewProjection);
-    this.street.update(dt, physics, look, this.streetView);
+    this.street.update(rideDt, physics, look, this.streetView);
     this.inertia.set(physics.inertiaX, physics.inertiaZ);
-    atmosphere.update(dt, elapsed, this.city.sunOcclusion(atmosphere.sunDir), physics.speed, this.inertia);
+    atmosphere.update(rideDt, this.rideElapsed, this.city.sunOcclusion(atmosphere.sunDir), physics.speed, this.inertia, dt);
     this.interior.update(physics, {
       ledColor: look.ledColor,
       ledIntensity: look.ledIntensity,
       rain: look.rain,
       windshieldGlow: windshield.copy(look.skyHorizon).multiplyScalar(0.32),
     });
-    this.passengers.update(dt, physics);
-    this.post.update(elapsed, atmosphere, physics.speed);
-    this.sound.update(dt, physics.speed, physics.accelLong, look.rain);
+    if (!this.paused) this.passengers.update(rideDt, physics);
+    this.post.update(this.rideElapsed, atmosphere, physics.speed);
+    if (!this.paused) this.sound.update(rideDt, physics.speed, physics.accelLong, look.rain);
     this.hud.setRoutePosition(physics.s, physics.pose);
-    this.hud.setRideStatus(physics.lugarRequested, physics.speedKmh, physics.state === 'STOPPED_DOOR_OPEN');
+    this.hud.setRideStatus(physics.speedKmh, physics.state === 'STOPPED_DOOR_OPEN');
   }
 
   render(): void {

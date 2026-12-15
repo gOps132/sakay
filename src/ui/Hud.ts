@@ -7,7 +7,7 @@ import { RouteMap } from './RouteMap';
 
 export interface HudActions {
   setMood(mood: MoodId): void;
-  lugar(): void;
+  togglePause(): void;
   recenter(): void;
   setAnalog(enabled: boolean): void;
   painterly: Readonly<PainterlySettings>;
@@ -46,6 +46,7 @@ export class Hud {
   private dragDepth = 0;
   private analog = true;
   private labOpen = false;
+  private paused = false;
   private leg = -1;
   private route: ActiveRoute;
   private readonly map: RouteMap;
@@ -138,11 +139,20 @@ export class Hud {
     }
   }
 
-  setRideStatus(requested: boolean, speedKmh: number, stopped: boolean): void {
-    const button = this.q<HTMLButtonElement>('[data-action="lugar"]');
-    button.classList.toggle('requested', requested);
-    button.setAttribute('aria-pressed', String(requested));
-    const status = stopped ? 'stopped' : requested ? 'pulling over' : `${Math.round(speedKmh)} km/h`;
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    const button = this.q<HTMLButtonElement>('[data-action="pause"]');
+    const action = paused ? 'Resume' : 'Pause';
+    this.q('[data-action="pause"] span').textContent = action;
+    button.title = `${action} ride (Space)`;
+    button.classList.toggle('paused', paused);
+    if (paused) this.q('.ride-status').textContent = 'paused';
+    this.syncAudio();
+    this.wake();
+  }
+
+  setRideStatus(speedKmh: number, stopped: boolean): void {
+    const status = this.paused ? 'paused' : stopped ? 'stopped' : `${Math.round(speedKmh)} km/h`;
     const label = this.q('.ride-status');
     if (label.textContent !== status) label.textContent = status;
   }
@@ -191,6 +201,7 @@ export class Hud {
   };
 
   private sleep = (): void => {
+    if (this.paused) return;
     const hovered = this.root.querySelector('.panel:hover') !== null;
     const keyboard = this.root.querySelector(':focus-visible') !== null;
     if (this.labOpen || this.map.visible || hovered || keyboard) {
@@ -217,8 +228,8 @@ export class Hud {
         if (mood && mood in MOODS) this.chooseMood(mood);
         if (button.dataset.fps) this.actions.setTargetFps(Number(button.dataset.fps));
         switch (button.dataset.action) {
-          case 'lugar':
-            this.actions.lugar();
+          case 'pause':
+            this.actions.togglePause();
             break;
           case 'music':
             this.sound.toggleMusic();
@@ -255,6 +266,7 @@ export class Hud {
           case 'reset':
             this.atmosphere.reset();
             this.actions.setPainterly(PAINT_DEFAULTS);
+            this.sound.resetVolumes();
             this.actions.setTraffic(1);
             this.actions.setCrowd(1);
             this.syncSliders();
@@ -323,12 +335,13 @@ export class Hud {
           if (event.code === 'Escape' && this.map.visible) this.toggleMap(false);
           return;
         }
-        const onButton = event.target instanceof HTMLButtonElement;
+        if (event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
         switch (event.code) {
           case 'Space':
-            if (onButton || this.map.visible) return;
+            if (this.map.visible) return;
+            if (event.target instanceof HTMLButtonElement && event.target.dataset.action !== 'pause' && event.target.matches(':focus-visible')) return;
             event.preventDefault();
-            if (!event.repeat) this.actions.lugar();
+            if (!event.repeat) this.actions.togglePause();
             break;
           case 'KeyL':
             this.toggleLab();
@@ -469,7 +482,7 @@ export class Hud {
     const { musicOn, ambienceOn } = this.sound.settings;
     this.q('[data-action="music"]').setAttribute('aria-pressed', String(musicOn));
     this.q('[data-action="ambience"]').setAttribute('aria-pressed', String(ambienceOn));
-    this.q('.sound-pill').classList.toggle('hidden', this.sound.running);
+    this.q('.sound-pill').classList.toggle('hidden', this.paused || this.sound.running);
   }
 }
 
@@ -525,7 +538,7 @@ function template(route: ActiveRoute): string {
         <button type="button" data-action="load" title="Or drop audio files anywhere">Load track</button>
         <input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a" multiple hidden>
       </div>
-      <button type="button" class="panel lugar" data-action="lugar" aria-pressed="false" title="Ask the driver to stop (Space)">Lugar! <kbd>Space</kbd></button>
+      <button type="button" class="panel pause" data-action="pause" aria-keyshortcuts="Space" title="Pause ride (Space)"><span>Pause</span> <kbd aria-hidden="true">Space</kbd></button>
     </div>
 
     <aside class="panel lab" aria-label="Atmosphere Lab" inert>

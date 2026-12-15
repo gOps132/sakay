@@ -6,7 +6,7 @@ export interface PainterlySettings {
   impasto: number;
 }
 
-export const PAINT_DEFAULTS: Readonly<PainterlySettings> = { strength: 0.71, brush: 1.0, impasto: 0.0 };
+export const PAINT_DEFAULTS: Readonly<PainterlySettings> = { strength: 1, brush: 0, impasto: 0.26 };
 
 const FULLSCREEN_VERTEX = /* glsl */ `
   varying vec2 vUv;

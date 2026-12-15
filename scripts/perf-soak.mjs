@@ -99,7 +99,7 @@ async function soak(browser, url) {
     const state = {
       time: 0,
       stops: 0,
-      lugar: 0,
+      scheduledStops: 0,
       warps: 0,
       moods: 0,
       low: { geometries: Infinity, textures: Infinity },
@@ -136,7 +136,7 @@ async function soak(browser, url) {
             app.atmosphere.setMood(moods[state.moods % 3]);
             app.atmosphere.set('astigmatism', dials[Math.floor(state.moods / 2) % 3]);
           }
-          if (every(95) && app.physics.requestStop()) state.lugar++;
+          if (every(95) && app.physics.requestStop()) state.scheduledStops++;
           // Warp to a stop along the active route.
           if (every(430) && app.route.stops.length > 0) {
             app.physics.jumpTo(app.route.stops[(state.warps * 7 + 3) % app.route.stops.length].s);
@@ -213,7 +213,7 @@ async function soak(browser, url) {
   say(`## Soak: ${(state.time / 60).toFixed(0)} simulated minutes, ${(progress.distance / 1000).toFixed(1)} km driven (loop ${(loop / 1000).toFixed(2)} km)`);
   say();
   say(
-    `${state.stops} stops (${state.lugar} by "Lugar!"), ${state.warps} landmark warps, ${state.moods} mood changes, ` +
+    `${state.stops} stops (${state.scheduledStops} scheduled by test), ${state.warps} landmark warps, ${state.moods} mood changes, ` +
       `camera sweeping ±78°. 960×600, ${(1 / TICK).toFixed(0)} frames per simulated second, ${((Date.now() - started) / 1000).toFixed(0)} s wall clock.`,
   );
   say();

@@ -31,7 +31,8 @@ const AUDIO_FILE = /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus)$/i;
  * user gesture calls `unlock`, to respect autoplay rules.
  */
 export class SoundEngine {
-  readonly settings: SoundSettings = { master: 0.8, ambience: 0.8, musicOn: true, ambienceOn: true };
+  private static readonly defaultVolumes = { master: 0.8, ambience: 0.8 } as const;
+  readonly settings: SoundSettings = { ...SoundEngine.defaultVolumes, musicOn: true, ambienceOn: true };
   /** Called with the track name whenever a user track starts. */
   onTrack: (name: string) => void = () => {};
   onStateChange: () => void = () => {};
@@ -43,6 +44,7 @@ export class SoundEngine {
   private playerRouted = false;
   private rainAmount = 0;
   private dropTimer = 0;
+  private paused = false;
 
   constructor() {
     this.player.preload = 'auto';
@@ -60,12 +62,36 @@ export class SoundEngine {
   unlock(): void {
     this.graph ??= this.build();
     const { context, synth } = this.graph;
+    if (this.paused) {
+      if (context.state === 'running') void context.suspend();
+      return;
+    }
     if (context.state !== 'running') {
       void context.resume().then(() => this.onStateChange());
     }
     if (!this.usingTracks) synth.start();
     this.applySettings();
     this.onStateChange();
+  }
+
+  setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (paused) {
+      this.player.pause();
+      if (this.graph) void this.graph.context.suspend().then(() => this.onStateChange());
+    } else {
+      this.graph ??= this.build();
+      void this.graph.context.resume().then(() => this.onStateChange());
+      if (!this.usingTracks) this.graph.synth.start();
+      else if (this.settings.musicOn) void this.player.play().catch(() => {});
+      this.applySettings();
+    }
+  }
+
+  resetVolumes(): void {
+    Object.assign(this.settings, SoundEngine.defaultVolumes);
+    this.applySettings();
   }
 
   applySettings(): void {
@@ -81,7 +107,7 @@ export class SoundEngine {
     this.settings.musicOn = !this.settings.musicOn;
     this.applySettings();
     if (!this.usingTracks) return;
-    if (this.settings.musicOn) void this.player.play().catch(() => {});
+    if (this.settings.musicOn && !this.paused) void this.player.play().catch(() => {});
     else this.player.pause();
   }
 
@@ -169,26 +195,6 @@ export class SoundEngine {
     this.burst(g.ambience, 240, 3, 0.16, 0.12, opening ? 0.95 : 0.85);
   }
 
-  /** The "Lugar!" bell: two bright strikes. */
-  bell(): void {
-    const g = this.graph;
-    if (!g || !this.running) return;
-    const now = g.context.currentTime;
-    for (const [offset, level] of [[0, 0.16], [0.2, 0.12]] as const) {
-      for (const [frequency, gain, decay] of [[1318.5, 1, 1.4], [2637, 0.32, 0.7], [3560, 0.14, 0.35]] as const) {
-        const osc = g.context.createOscillator();
-        osc.frequency.value = frequency;
-        const amp = g.context.createGain();
-        amp.gain.setValueAtTime(0, now + offset);
-        amp.gain.linearRampToValueAtTime(level * gain, now + offset + 0.006);
-        amp.gain.exponentialRampToValueAtTime(0.0005, now + offset + decay);
-        osc.connect(amp).connect(g.master);
-        osc.start(now + offset);
-        osc.stop(now + offset + decay + 0.05);
-      }
-    }
-  }
-
   dispose(): void {
     // Closing the context fires events; nothing should be listening by then.
     this.onStateChange = () => {};
@@ -205,6 +211,10 @@ export class SoundEngine {
     this.trackIndex = ((index % this.playlist.length) + this.playlist.length) % this.playlist.length;
     const track = this.playlist[this.trackIndex]!;
     this.player.src = track.url;
+    if (this.paused) {
+      this.onTrack(track.name);
+      return;
+    }
     void this.player.play().then(
       () => this.onTrack(track.name),
       () => this.onTrack(`Couldn't play ${track.name}`),

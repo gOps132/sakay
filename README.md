@@ -26,7 +26,7 @@ npm run build:assets # rebuild public/assets/**/*.glb (needs Blender 4.5; see as
 | --- | --- |
 | Drag | Look around (yaw ±78°, pitch −20° to +30°) |
 | Double-click / `R` | Re-centre |
-| `Space` / "Lugar!" | Ask the driver to stop |
+| `Space` / Pause | Pause or resume the ride and audio. Look around, recenter, and adjust Lab settings while paused. |
 | `M` / top-left Route pill | Interactive 53-route Cebu Map (pick any route or click the active line to jump) |
 | `L` / `Esc` | Open / close the Atmosphere Lab (moods, Traffic Density, Passenger Flow, paint) |
 | `1` `2` `3` | Golden Hour, Rainy Dusk, Night |
