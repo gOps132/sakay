@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { FullScreenQuad, Pass } from 'three/addons/postprocessing/Pass.js';
 import { MonetImpastoShader, MonetStrokesShader } from '../shaders/painterly';
 import type { AssetLibrary } from './AssetLibrary';
-import { SemanticPass } from './SemanticPass';
+import { SemanticPass, type SplitLayers } from './SemanticPass';
 
 /**
  * 2-pass Monet painterly pipeline at CSS resolution:
@@ -26,6 +26,7 @@ export class PaintPass extends Pass {
   });
   private readonly quad = new FullScreenQuad(this.strokesMaterial);
   private readonly semantic: SemanticPass;
+  split?: { layers: SplitLayers; exteriorTick: boolean };
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -71,7 +72,7 @@ export class PaintPass extends Pass {
   }
 
   override render(renderer: THREE.WebGLRenderer, _write: THREE.WebGLRenderTarget, read: THREE.WebGLRenderTarget): void {
-    this.semantic.render(renderer, this.scene, this.camera);
+    this.semantic.render(renderer, this.scene, this.camera, this.split);
 
     this.strokesMaterial.uniforms.tDiffuse!.value = read.texture;
     this.quad.material = this.strokesMaterial;

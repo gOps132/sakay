@@ -3,13 +3,14 @@ import { SoundEngine } from './audio/SoundEngine';
 import { SeatedCamera } from './camera/SeatedCamera';
 import { DEFAULT_FPS, Engine, type EngineClient } from './engine/Engine';
 import { JeepPhysics } from './engine/JeepPhysics';
+import { clamp } from './engine/Spring';
 import {
   createRoutePose,
   type ActiveRoute,
   type CebuRouteEngine,
   type CebuRouteEntry,
 } from './route/CebuRouteEngine';
-import { Atmosphere, type MoodId } from './scene/Atmosphere';
+import { Atmosphere, type LabSettings, type MoodId } from './scene/Atmosphere';
 import type { AssetLibrary } from './scene/AssetLibrary';
 import { CityStreamer } from './scene/CityStreamer';
 import { InstancePool } from './scene/city/InstancePool';
@@ -19,6 +20,7 @@ import { PostFX } from './scene/PostFX';
 import { StreetLife, type StreetView } from './scene/StreetLife';
 import { PAINT_DEFAULTS, type PainterlySettings } from './shaders/painterly';
 import { Hud } from './ui/Hud';
+import { clearLabSettings, loadLabSettings, saveLabSettings } from './ui/LabStorage';
 import type { PerfSnapshot } from './ui/PerfHud';
 
 /** What is streamed in and what the last frame culled. */
@@ -55,6 +57,9 @@ export class App implements EngineClient {
   private readonly pollPose = createRoutePose();
   private simTime = 0;
   private lastPollDistance = -999;
+  private _exteriorFps = DEFAULT_FPS;
+  private exteriorAccum = 0;
+  private exteriorDirty = true;
   /** Picks the crowd aboard; `?seed=123` replays one. */
   readonly seed = seedFromUrl();
 
@@ -68,21 +73,63 @@ export class App implements EngineClient {
     const startS = initialRoute.wrap(initialRoute.seaStart * initialRoute.length);
     const startPose = initialRoute.pose(startS, createRoutePose());
 
+    const saved = loadLabSettings();
+
     this.engine = new Engine(container);
-    this.engine.targetFps = fpsFromUrl();
+    const hasUrlFps = hasUrlParam('fps');
+    const urlFps = fpsFromUrl();
+    if (hasUrlFps) {
+      this.engine.targetFps = urlFps;
+      this._exteriorFps = urlFps > 0 ? clamp(Math.round(urlFps), 4, 60) : 60;
+    } else if (saved?.cadence) {
+      const cabinFps = saved.cadence.cabinFps ?? DEFAULT_FPS;
+      this.engine.targetFps = cabinFps;
+      this._exteriorFps = saved.cadence.exteriorFps ?? cabinFps;
+    } else {
+      this.engine.targetFps = DEFAULT_FPS;
+      this._exteriorFps = DEFAULT_FPS;
+    }
+
     this.atmosphere = new Atmosphere(this.scene, this.engine.renderer, startPose.heading);
+    if (saved?.mood) this.atmosphere.setMood(saved.mood, true);
+    if (saved?.atmosphere) {
+      for (const [key, value] of Object.entries(saved.atmosphere) as [keyof LabSettings, number | undefined][]) {
+        if (value !== undefined) this.atmosphere.set(key, value);
+      }
+    }
+
+    if (saved?.mix) {
+      if (saved.mix.master !== undefined) this.sound.settings.master = saved.mix.master;
+      if (saved.mix.ambience !== undefined) this.sound.settings.ambience = saved.mix.ambience;
+      if (saved.mix.musicOn !== undefined) this.sound.settings.musicOn = saved.mix.musicOn;
+      if (saved.mix.ambienceOn !== undefined) this.sound.settings.ambienceOn = saved.mix.ambienceOn;
+      this.sound.applySettings();
+    }
+
     this.physics = new JeepPhysics(this.atmosphere.config, initialRoute, startS);
     this.interior = new JeepInterior(this.atmosphere.film, this.atmosphere.rainGlass);
     this.interior.setRouteSign(initialRoute.code, initialRoute.name);
     this.passengers = new Passengers(this.interior.straps, assets, this.seed);
+    if (saved?.street?.crowd !== undefined) this.passengers.setCrowd(saved.street.crowd);
     this.city = new CityStreamer(initialRoute, routeEngine.coast);
     this.street = new StreetLife(initialRoute, this.city, routeEngine.coast);
+    if (saved?.street?.traffic !== undefined) this.street.setTraffic(saved.street.traffic);
     this.street.populate(this.physics.s);
     this.streetView = { frustum: new THREE.Frustum(), sunDir: this.atmosphere.sunDir };
     this.view = new SeatedCamera(this.engine.renderer.domElement);
     this.scene.add(this.interior.group, this.passengers.group, this.city.group);
-    this.post = new PostFX(this.engine.renderer, this.scene, this.view.camera, assets.clothUniforms);
-    this.post.setPainterly({ ...PAINT_DEFAULTS, strength: painterlyFromUrl() });
+    this.post = new PostFX(this.engine.renderer, this.scene, this.view.camera, assets.clothUniforms, {
+      exterior: [this.atmosphere.skyMesh, this.city.group],
+      cabin: [this.interior.group, this.passengers.group, this.atmosphere.dustPoints],
+      shadowLights: [this.atmosphere.sunLight],
+    });
+    if (saved?.analog !== undefined) this.post.analogFinish = saved.analog;
+    const restoredPaint: Partial<PainterlySettings> = {
+      ...PAINT_DEFAULTS,
+      ...saved?.painterly,
+      ...(hasUrlParam('painterly') ? { strength: painterlyFromUrl() } : {}),
+    };
+    this.post.setPainterly(restoredPaint);
     this.engine.renderer.info.autoReset = false;
 
     this.hud = new Hud(
@@ -90,17 +137,39 @@ export class App implements EngineClient {
       this.atmosphere,
       this.sound,
       {
-        setMood: (mood) => this.atmosphere.setMood(mood),
+        setMood: (mood) => {
+          this.atmosphere.setMood(mood);
+          this.exteriorDirty = true;
+        },
         togglePause: () => this.togglePause(),
-        recenter: () => this.view.recenter(),
+        recenter: () => {
+          this.view.recenter();
+          this.exteriorDirty = true;
+        },
+        analog: () => this.post.analogFinish,
         setAnalog: (enabled) => {
           this.post.analogFinish = enabled;
         },
+        saveLab: () => this.persistLab(),
+        clearLab: () => clearLabSettings(),
         selectRoute: (code, fraction) => this.setRoute(code, fraction),
         jumpTo: (s) => this.physics.jumpTo(s),
         readPerf: () => this.perf,
         targetFps: () => this.targetFps,
         setTargetFps: (fps) => this.setTargetFps(fps),
+        setCabinFps: (fps) => this.setCabinFps(fps),
+        exteriorFps: () => this.exteriorFps,
+        setExteriorFps: (fps) => this.setExteriorFps(fps),
+        resetCadence: () => {
+          this.engine.targetFps = DEFAULT_FPS;
+          this._exteriorFps = DEFAULT_FPS;
+          this.exteriorAccum = 0;
+          this.exteriorDirty = true;
+          this.hud.syncFps();
+        },
+        invalidateExterior: () => {
+          this.exteriorDirty = true;
+        },
         painterly: this.painterly,
         setPainterly: (values) => this.setPainterly(values),
         traffic: () => this.traffic,
@@ -122,6 +191,7 @@ export class App implements EngineClient {
       this.city.invalidate();
       this.street.populate(this.physics.s);
       this.lastPollDistance = -999;
+      this.exteriorDirty = true;
     });
 
     this.physics.on('bump', (strength) => {
@@ -154,6 +224,8 @@ export class App implements EngineClient {
     this.paused = !this.paused;
     this.sound.setPaused(this.paused);
     this.hud.setPaused(this.paused);
+    this.exteriorAccum = 0;
+    this.exteriorDirty = true;
     if (!this.paused) this.hud.setRideStatus(this.physics.speedKmh, this.physics.state === 'STOPPED_DOOR_OPEN');
   }
 
@@ -177,11 +249,13 @@ export class App implements EngineClient {
     this.hud.setRoute(route);
     this.hud.toast(`${route.code} · ${route.name}`);
     this.lastPollDistance = -999;
+    this.exteriorDirty = true;
   }
 
   /** Switches the lighting/weather mood and syncs the HUD mood bar. */
   setMood(mood: MoodId): void {
     this.atmosphere.setMood(mood);
+    this.exteriorDirty = true;
     this.hud.syncMood();
   }
 
@@ -214,8 +288,80 @@ export class App implements EngineClient {
   }
 
   setTargetFps(fps: number): void {
+    const wasSplit = this.splitFpsActive;
     this.engine.targetFps = fps;
+    // Keep exterior synced when switching unified presets (24/30/60) unless user already split cadences.
+    if (!wasSplit) {
+      this._exteriorFps = fps > 0 ? clamp(Math.round(fps), 4, 60) : 60;
+    }
+    this.exteriorAccum = 0;
+    this.exteriorDirty = true;
     this.hud.syncFps();
+  }
+
+  /** Independent Cabin FPS control (6–60 fps); leaves Exterior FPS untouched. */
+  setCabinFps(fps: number): void {
+    this.engine.targetFps = clamp(Math.round(fps), 6, 60);
+    this.exteriorAccum = 0;
+    this.exteriorDirty = true;
+    this.hud.syncFps();
+  }
+
+  /** Exterior world render cadence (4–60 fps). Lower than Cabin FPS enables 2-layer split rendering. */
+  get exteriorFps(): number {
+    return this._exteriorFps;
+  }
+
+  setExteriorFps(fps: number): void {
+    this._exteriorFps = clamp(Math.round(fps), 4, 60);
+    this.exteriorAccum = 0;
+    this.exteriorDirty = true;
+    this.hud.syncFps();
+  }
+
+  /** True when the exterior layer renders on a lower stepped clock than the cabin. */
+  get splitFpsActive(): boolean {
+    const cabin = this.engine.targetFps > 0 ? this.engine.targetFps : 60;
+    return this._exteriorFps < cabin;
+  }
+
+  /** Monotonic counters for cabin vs exterior rendered frames (useful for cadence verification). */
+  get cabinRenderCount(): number {
+    return this.post.cabinRenderCount;
+  }
+
+  get exteriorRenderCount(): number {
+    return this.post.exteriorRenderCount;
+  }
+
+  /** Persists current Atmosphere Lab settings to localStorage. */
+  persistLab(): void {
+    const t = this.atmosphere.target;
+    saveLabSettings({
+      painterly: { ...this.painterly },
+      cadence: {
+        cabinFps: this.engine.targetFps > 0 ? this.engine.targetFps : 60,
+        exteriorFps: this._exteriorFps,
+      },
+      mood: this.atmosphere.mood,
+      atmosphere: {
+        sunElevation: t.sunElevation,
+        sunAzimuth: t.sunAzimuth,
+        scatter: t.scatter,
+        bloom: t.bloom,
+        astigmatism: t.astigmatism,
+        haze: t.haze,
+        grain: t.grain,
+        cruiseSpeed: t.cruiseSpeed,
+        suspensionSway: t.suspensionSway,
+      },
+      street: {
+        traffic: this.traffic,
+        crowd: this.crowd,
+      },
+      mix: { ...this.sound.settings },
+      analog: this.post.analogFinish,
+    });
   }
 
   get painterly(): Readonly<PainterlySettings> {
@@ -301,7 +447,24 @@ export class App implements EngineClient {
       windshieldGlow: windshield.copy(look.skyHorizon).multiplyScalar(0.32),
     });
     if (!this.paused) this.passengers.update(rideDt, physics);
-    this.post.update(this.rideElapsed, atmosphere, physics.speed);
+    let splitSpec: { active: boolean; exteriorTick: boolean } | undefined;
+    if (this.splitFpsActive) {
+      this.exteriorAccum += dt;
+      const interval = 1 / this._exteriorFps;
+      const due = this.exteriorDirty || this.exteriorAccum >= interval - 0.002;
+      if (due) {
+        this.exteriorDirty = false;
+        if (this.exteriorAccum >= interval - 0.002) {
+          this.exteriorAccum -= interval;
+          if (this.exteriorAccum >= interval) this.exteriorAccum = 0;
+        }
+      }
+      splitSpec = { active: true, exteriorTick: due };
+    } else {
+      this.exteriorAccum = 0;
+      this.exteriorDirty = false;
+    }
+    this.post.update(this.rideElapsed, atmosphere, physics.speed, splitSpec);
     if (!this.paused) this.sound.update(rideDt, physics.speed, physics.accelLong, look.rain);
     this.hud.setRoutePosition(physics.s, physics.pose);
     this.hud.setRideStatus(physics.speedKmh, physics.state === 'STOPPED_DOOR_OPEN');
@@ -320,6 +483,7 @@ export class App implements EngineClient {
     this.view.resize(width, height);
     this.post.setSize(width, height, pixelRatio);
     this.atmosphere.setPixelRatio(pixelRatio);
+    this.exteriorDirty = true;
   }
 
   dispose(): void {
@@ -360,6 +524,11 @@ export class App implements EngineClient {
     this.scene.remove(wardrobe);
     this.passengers.stage(false);
   }
+}
+
+function hasUrlParam(name: string): boolean {
+  const value = new URLSearchParams(location.search).get(name);
+  return value !== null && value !== '';
 }
 
 function seedFromUrl(): number {

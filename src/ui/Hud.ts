@@ -9,7 +9,10 @@ export interface HudActions {
   setMood(mood: MoodId): void;
   togglePause(): void;
   recenter(): void;
+  analog(): boolean;
   setAnalog(enabled: boolean): void;
+  saveLab(): void;
+  clearLab(): void;
   painterly: Readonly<PainterlySettings>;
   setPainterly(values: Partial<PainterlySettings>): void;
   selectRoute(code: string, fraction?: number): void;
@@ -17,6 +20,11 @@ export interface HudActions {
   readPerf(): PerfSnapshot;
   targetFps(): number;
   setTargetFps(fps: number): void;
+  setCabinFps(fps: number): void;
+  exteriorFps(): number;
+  setExteriorFps(fps: number): void;
+  resetCadence(): void;
+  invalidateExterior(): void;
   traffic(): number;
   setTraffic(value: number): void;
   crowd(): number;
@@ -84,6 +92,7 @@ export class Hud {
     this.syncPainterly();
     this.syncSliders();
     this.syncTrafficCrowd();
+    this.syncAnalog();
     this.syncAudio();
     this.wake();
     sound.onTrack = (name) => this.toast(`♪ ${name}`);
@@ -116,6 +125,16 @@ export class Hud {
     const cap = this.actions.targetFps();
     for (const button of this.root.querySelectorAll<HTMLButtonElement>('button[data-fps]')) {
       button.setAttribute('aria-pressed', String(Number(button.dataset.fps) === cap));
+    }
+    const cabin = this.root.querySelector<HTMLInputElement>('input[data-cadence="cabin"]');
+    if (cabin) {
+      cabin.value = String(cap > 0 ? cap : 60);
+      this.syncOutput(cabin);
+    }
+    const exterior = this.root.querySelector<HTMLInputElement>('input[data-cadence="exterior"]');
+    if (exterior) {
+      exterior.value = String(this.actions.exteriorFps());
+      this.syncOutput(exterior);
     }
   }
 
@@ -226,7 +245,10 @@ export class Hud {
         if (!button) return;
         const mood = button.dataset.mood as MoodId | undefined;
         if (mood && mood in MOODS) this.chooseMood(mood);
-        if (button.dataset.fps) this.actions.setTargetFps(Number(button.dataset.fps));
+        if (button.dataset.fps) {
+          this.actions.setTargetFps(Number(button.dataset.fps));
+          this.actions.saveLab();
+        }
         switch (button.dataset.action) {
           case 'pause':
             this.actions.togglePause();
@@ -234,19 +256,21 @@ export class Hud {
           case 'music':
             this.sound.toggleMusic();
             this.syncAudio();
+            this.actions.saveLab();
             break;
           case 'ambience':
             this.sound.toggleAmbience();
             this.syncAudio();
+            this.actions.saveLab();
             break;
           case 'load':
             this.q<HTMLInputElement>('input[type="file"]').click();
             break;
           case 'analog':
             this.analog = !this.analog;
-            button.setAttribute('aria-pressed', String(this.analog));
-            this.q('.datestamp').classList.toggle('hidden', !this.analog);
             this.actions.setAnalog(this.analog);
+            this.syncAnalog();
+            this.actions.saveLab();
             break;
           case 'lab':
             this.toggleLab();
@@ -266,11 +290,15 @@ export class Hud {
           case 'reset':
             this.atmosphere.reset();
             this.actions.setPainterly(PAINT_DEFAULTS);
+            this.actions.resetCadence();
             this.sound.resetVolumes();
             this.actions.setTraffic(1);
             this.actions.setCrowd(1);
+            this.actions.setAnalog(true);
+            this.syncAnalog();
             this.syncSliders();
             this.syncTrafficCrowd();
+            this.actions.clearLab();
             break;
         }
         if (event.detail > 0) button.blur();
@@ -283,25 +311,44 @@ export class Hud {
       (event) => {
         const input = event.target as HTMLInputElement;
         const key = input.dataset.key as keyof LabSettings | undefined;
+        let persisted = false;
         if (key) {
           this.atmosphere.set(key, Number(input.value));
+          this.actions.invalidateExterior();
           this.syncOutput(input);
+          persisted = true;
         }
-        if (input.dataset.paint) this.actions.setPainterly({ [input.dataset.paint]: Number(input.value) });
+        if (input.dataset.paint) {
+          this.actions.setPainterly({ [input.dataset.paint]: Number(input.value) });
+          this.actions.invalidateExterior();
+          persisted = true;
+        }
+        if (input.dataset.cadence === 'cabin') {
+          this.actions.setCabinFps(Number(input.value));
+          persisted = true;
+        }
+        if (input.dataset.cadence === 'exterior') {
+          this.actions.setExteriorFps(Number(input.value));
+          persisted = true;
+        }
         if (input.dataset.life === 'traffic') {
           this.actions.setTraffic(Number(input.value));
           this.syncOutput(input);
+          persisted = true;
         }
         if (input.dataset.life === 'crowd') {
           this.actions.setCrowd(Number(input.value));
           this.syncOutput(input);
+          persisted = true;
         }
         const volume = input.dataset.volume;
         if (volume === 'master' || volume === 'ambience') {
           this.sound.settings[volume] = Number(input.value);
           this.sound.applySettings();
           this.syncOutput(input);
+          persisted = true;
         }
+        if (persisted) this.actions.saveLab();
       },
       { signal },
     );
@@ -423,6 +470,7 @@ export class Hud {
     this.actions.setMood(mood);
     this.syncMood();
     this.syncSliders();
+    this.actions.saveLab();
   }
 
   private toggleLab(): void {
@@ -476,6 +524,12 @@ export class Hud {
     const value = Number(input.value);
     const unit = input.dataset.unit ?? '';
     output.textContent = `${Number(input.step) >= 0.5 ? Math.round(value) : value.toFixed(2)}${unit}`;
+  }
+
+  private syncAnalog(): void {
+    this.analog = this.actions.analog();
+    this.q('[data-action="analog"]').setAttribute('aria-pressed', String(this.analog));
+    this.q('.datestamp').classList.toggle('hidden', !this.analog);
   }
 
   private syncAudio(): void {
@@ -556,16 +610,27 @@ function template(route: ActiveRoute): string {
       <h3>Street &amp; Cabin</h3>
       ${slider('Traffic Density', 'data-life="traffic" min="0" max="2" step="0.05"')}
       ${slider('Passenger Flow', 'data-life="crowd" min="0" max="2" step="0.05"')}
-      <h3>Frame rate</h3>
+      <h3>Cadence</h3>
       <div class="route-row" role="group" aria-label="Frame rate cap">
         ${FPS_CHOICES.map((fps) => `<button type="button" data-fps="${fps}" aria-pressed="false">${fps} fps</button>`).join('')}
       </div>
+      ${slider('Cabin FPS', 'data-cadence="cabin" min="6" max="60" step="1" data-unit=" fps"')}
+      ${slider('Exterior FPS', 'data-cadence="exterior" min="4" max="60" step="1" data-unit=" fps"')}
       <h3>Atmosphere</h3>
       ${sliders}
       <h3>Paint</h3>
       ${slider('Painterly', 'data-paint="strength" min="0" max="1" step="0.01"')}
       ${slider('Brush', 'data-paint="brush" min="0" max="1" step="0.01"')}
       ${slider('Impasto', 'data-paint="impasto" min="0" max="1" step="0.01"')}
+      <h3>Exterior</h3>
+      ${slider('Exterior Brushwork', 'data-paint="exteriorBrush" min="0" max="1" step="0.01"')}
+      ${slider('Distance Abstraction', 'data-paint="distanceAbstraction" min="0" max="1" step="0.01"')}
+      ${slider('Pigment Grouping', 'data-paint="pigmentGrouping" min="0" max="1" step="0.01"')}
+      ${slider('Abstraction Start', 'data-paint="abstractionStart" min="4" max="45" step="1" data-unit=" m"')}
+      ${slider('Full Abstraction', 'data-paint="abstractionFar" min="15" max="90" step="1" data-unit=" m"')}
+      ${slider('Atmospheric Perspective', 'data-paint="perspective" min="0" max="1" step="0.01"')}
+      ${slider('Silhouette Preservation', 'data-paint="silhouette" min="0" max="1" step="0.01"')}
+      ${slider('Edge Softness', 'data-paint="edgeSoftness" min="0" max="1" step="0.01"')}
       <h3>Mix</h3>
       ${slider('Master Volume', 'data-volume="master" min="0" max="1" step="0.01"')}
       ${slider('Ambience Volume', 'data-volume="ambience" min="0" max="1" step="0.01"')}

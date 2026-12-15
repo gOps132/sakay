@@ -1,5 +1,30 @@
 import * as THREE from 'three';
+import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { SWAY_PARS, SWAY_VERTEX, type AssetLibrary } from './AssetLibrary';
+
+/** Scene-graph partition used by the split-FPS 2-layer render path. */
+export interface SplitLayers {
+  exterior: readonly THREE.Object3D[];
+  cabin: readonly THREE.Object3D[];
+  shadowLights: readonly THREE.DirectionalLight[];
+}
+
+const COPY_VERTEX = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+const COPY_FRAGMENT = /* glsl */ `
+  precision highp float;
+  varying vec2 vUv;
+  uniform sampler2D tSource;
+  void main() {
+    gl_FragColor = texture2D(tSource, vUv);
+  }
+`;
 
 /**
  * What an object is, read from `userData.semanticClass` and inherited by its children.
@@ -82,6 +107,19 @@ export class SemanticPass {
     generateMipmaps: false,
     depthBuffer: true,
   });
+  private exteriorTarget: THREE.WebGLRenderTarget | null = null;
+  private exteriorReady = false;
+  private readonly copyMaterial = new THREE.ShaderMaterial({
+    name: 'semantic:copy',
+    uniforms: { tSource: { value: null as THREE.Texture | null } },
+    vertexShader: COPY_VERTEX,
+    fragmentShader: COPY_FRAGMENT,
+    blending: THREE.NoBlending,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  private readonly copyQuad = new FullScreenQuad(this.copyMaterial);
   private readonly materials: (THREE.ShaderMaterial | undefined)[] = [];
   private readonly hidden = new THREE.MeshBasicMaterial({ visible: false });
   // Reused every frame; `count` says how much of them is live.
@@ -89,6 +127,7 @@ export class SemanticPass {
   private readonly originals: THREE.Mesh['material'][] = [];
   private count = 0;
   private readonly clearColor = new THREE.Color();
+  private readonly savedVisible: boolean[] = [];
 
   constructor(private readonly cloth: AssetLibrary['clothUniforms']) {}
 
@@ -107,10 +146,28 @@ export class SemanticPass {
   /** CSS pixels, so Retina screens do not pay four times over. */
   setSize(width: number, height: number): void {
     this.target.setSize(width, height);
+    if (this.exteriorTarget) {
+      this.exteriorTarget.setSize(width, height);
+      this.exteriorReady = false;
+    }
+  }
+
+  /** Frees the cached exterior semantic target when equal-FPS fast path resumes. */
+  releaseSplitGPU(): void {
+    if (!this.exteriorTarget) return;
+    this.exteriorTarget.dispose();
+    this.exteriorTarget = null;
+    this.exteriorReady = false;
+    this.copyMaterial.uniforms.tSource!.value = null;
   }
 
   /** Call after the colour pass: it relies on that pass's matrices and shadow maps. */
-  render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
+  render(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    split?: { layers: SplitLayers; exteriorTick: boolean },
+  ): void {
     const { shadowMap, autoClear } = renderer;
     const shadows = shadowMap.autoUpdate;
     const matrices = scene.matrixWorldAutoUpdate;
@@ -120,15 +177,49 @@ export class SemanticPass {
     shadowMap.autoUpdate = false;
     scene.matrixWorldAutoUpdate = false;
     renderer.autoClear = false;
-    renderer.setRenderTarget(this.target);
-    // Sky: flat normal, far depth, class 0. Set unpremultiplied, or alpha 0 would zero the rest.
-    renderer.state.buffers.color.setClear(0.5, 0.5, 1, 0, false);
-    renderer.clear(true, true, false);
 
-    this.count = 0;
-    this.swap(scene, 'city');
-    renderer.render(scene, camera);
-    for (let i = 0; i < this.count; i++) this.swapped[i]!.material = this.originals[i]!;
+    if (!split) {
+      this.releaseSplitGPU();
+      renderer.setRenderTarget(this.target);
+      // Sky: flat normal, far depth, class 0. Set unpremultiplied, or alpha 0 would zero the rest.
+      renderer.state.buffers.color.setClear(0.5, 0.5, 1, 0, false);
+      renderer.clear(true, true, false);
+
+      this.renderSwapped(renderer, scene, camera);
+    } else {
+      if (!this.exteriorTarget) {
+        this.exteriorTarget = new THREE.WebGLRenderTarget(this.target.width, this.target.height, {
+          type: THREE.HalfFloatType,
+          minFilter: THREE.NearestFilter,
+          magFilter: THREE.NearestFilter,
+          generateMipmaps: false,
+          depthBuffer: true,
+        });
+        this.exteriorReady = false;
+      }
+
+      const { layers } = split;
+      if (split.exteriorTick || !this.exteriorReady) {
+        renderer.setRenderTarget(this.exteriorTarget);
+        renderer.state.buffers.color.setClear(0.5, 0.5, 1, 0, false);
+        renderer.clear(true, true, false);
+        this.hideGroup(layers.cabin);
+        this.renderSwapped(renderer, scene, camera);
+        this.restoreGroup(layers.cabin);
+        this.exteriorReady = true;
+      }
+
+      // Blit cached full-viewport exterior G-buffer into target, clear depth, then composite live cabin.
+      renderer.setRenderTarget(this.target);
+      renderer.state.buffers.color.setClear(0.5, 0.5, 1, 0, false);
+      renderer.clear(true, true, false);
+      this.copyMaterial.uniforms.tSource!.value = this.exteriorTarget.texture;
+      this.copyQuad.render(renderer);
+
+      this.hideGroup(layers.exterior);
+      this.renderSwapped(renderer, scene, camera);
+      this.restoreGroup(layers.exterior);
+    }
 
     renderer.setClearColor(this.clearColor, clearAlpha);
     renderer.autoClear = autoClear;
@@ -136,9 +227,10 @@ export class SemanticPass {
     shadowMap.autoUpdate = shadows;
   }
 
-  /** Frees the target; the next `render` allocates it again. */
+  /** Frees the targets; the next `render` allocates them again. */
   releaseGPU(): void {
     this.target.dispose();
+    this.releaseSplitGPU();
   }
 
   dispose(): void {
@@ -146,7 +238,29 @@ export class SemanticPass {
     for (const material of this.materials) material?.dispose();
     this.materials.length = 0;
     this.hidden.dispose();
-    this.swapped.length = this.originals.length = this.count = 0;
+    this.copyMaterial.dispose();
+    this.copyQuad.dispose();
+    this.swapped.length = this.originals.length = this.savedVisible.length = this.count = 0;
+  }
+
+  private renderSwapped(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): void {
+    this.count = 0;
+    this.swap(scene, 'city');
+    renderer.render(scene, camera);
+    for (let i = 0; i < this.count; i++) this.swapped[i]!.material = this.originals[i]!;
+  }
+
+  private hideGroup(objects: readonly THREE.Object3D[]): void {
+    for (let i = 0; i < objects.length; i++) {
+      this.savedVisible[i] = objects[i]!.visible;
+      objects[i]!.visible = false;
+    }
+  }
+
+  private restoreGroup(objects: readonly THREE.Object3D[]): void {
+    for (let i = 0; i < objects.length; i++) {
+      objects[i]!.visible = this.savedVisible[i]!;
+    }
   }
 
   private swap(object: THREE.Object3D, inherited: SemanticClass): void {

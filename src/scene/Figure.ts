@@ -250,6 +250,36 @@ export class Figure {
   private readonly props: Record<Prop, Mount>;
   private readonly mounts: Mount[];
   private readonly palette: Palette;
+  private uniformGeometry?: THREE.BufferGeometry;
+
+  /** The conductor has a dedicated slot. Never recolour shared commuter meshes. */
+  dressConductor(): void {
+    const geometry = this.rig.mesh.geometry.clone();
+    this.uniformGeometry = this.rig.mesh.geometry = geometry;
+    const uv = geometry.getAttribute('uv');
+    const pos = geometry.getAttribute('position');
+    const color = geometry.getAttribute('color');
+    const yellow = new THREE.Color('#f3c641');
+    const trim = new THREE.Color('#222127');
+    for (let i = 0; i < pos.count; i++) {
+      if (Math.floor(uv.getX(i) * 5) !== 1) continue;
+      const y = pos.getY(i);
+      const x = Math.abs(pos.getX(i));
+      const band = x > 0.2 ? y < 1.16 ? trim : null : y < 1.055 ? yellow : y > 1.38 ? trim : null;
+      if (!band) continue;
+      uv.setX(i, 0.9);
+      color.setXYZ(i, band.r, band.g, band.b);
+    }
+  }
+
+  mountAccessory(object: THREE.Object3D, bone: BoneName): void {
+    const socket = new THREE.Group();
+    socket.quaternion.copy(this.rig.template.bind[bone].quaternion).invert();
+    socket.position.set(0, 0, 0);
+    this.rig.bones[bone].add(socket);
+    socket.add(object);
+    object.position.sub(this.rig.template.bind[bone].position);
+  }
 
   constructor(private readonly assets: AssetLibrary, outfit: Outfit) {
     this.palette = assets.createPalette();
@@ -396,6 +426,7 @@ export class Figure {
 
   /** Frees this slot's bone textures. Geometry is shared; the library owns the palettes. */
   dispose(): void {
+    this.uniformGeometry?.dispose();
     for (const rig of this.rigs) rig.mesh.skeleton.dispose();
     this.root.clear();
     this.root.removeFromParent();

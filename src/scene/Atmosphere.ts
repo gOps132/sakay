@@ -192,11 +192,27 @@ export class Atmosphere {
     this.apply(0, 0);
   }
 
-  setMood(mood: MoodId): void {
+  get sunLight(): THREE.DirectionalLight {
+    return this.sun;
+  }
+
+  get skyMesh(): THREE.Mesh {
+    return this.sky;
+  }
+
+  get dustPoints(): THREE.Points {
+    return this.dust;
+  }
+
+  setMood(mood: MoodId, immediate = false): void {
     this.mood = mood;
     const preset = clonePreset(MOODS[mood]);
     preset.sunAzimuth = this.bearing(preset.sunAzimuth);
     Object.assign(this.target, preset);
+    if (immediate) {
+      Object.assign(this.config, clonePreset(preset));
+      this.apply(0, 0);
+    }
   }
 
   private bearing(relative: number): number {
