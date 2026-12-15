@@ -160,13 +160,13 @@ export class JeepPhysics {
     this.listeners.warp.forEach((l) => l());
   }
 
-  step(dt: number): void {
+  step(dt: number, speedLimit = Infinity, canAdvance?: (s: number) => boolean): void {
     this.time += dt;
     this.stateTime += dt;
     this.bumpImpulse = damp(this.bumpImpulse, 0, 9, dt);
 
     this.updateTraffic(dt);
-    this.updateDrive(dt);
+    this.updateDrive(dt, speedLimit, canAdvance);
     this.updateRoad(dt);
 
     this.doorOpen = clamp(this.doorSpring.step(dt, this.doorTarget), 0, 1);
@@ -199,7 +199,7 @@ export class JeepPhysics {
     return kappa < 1e-4 ? Infinity : Math.max(MIN_CORNER_SPEED, Math.sqrt(CORNER_ACCEL / kappa));
   }
 
-  private updateDrive(dt: number): void {
+  private updateDrive(dt: number, speedLimit: number, canAdvance?: (s: number) => boolean): void {
     const cruise = this.tuning.cruiseSpeed / 3.6;
     const corner = this.cornerLimit();
     let wanted = 0;
@@ -246,7 +246,8 @@ export class JeepPhysics {
 
     wanted = clamp(wanted, -MAX_BRAKE, MAX_ACCEL);
     const previous = this.speed;
-    this.speed = Math.max(0, this.speed + wanted * dt);
+    this.speed = Math.min(speedLimit, Math.max(0, this.speed + wanted * dt));
+    if (canAdvance && !canAdvance(this.s + this.speed * dt)) this.speed = 0;
     this.accelLong = damp(this.accelLong, (this.speed - previous) / dt, 5, dt);
     this.distance += this.speed * dt;
     this.s = this.route.wrap(this.s + this.speed * dt);
