@@ -255,7 +255,8 @@ export class App implements EngineClient {
   fixedUpdate(dt: number): void {
     this.simTime += dt;
     this.physics.holdDoor = this.passengers.doorwayBusy;
-    this.physics.step(dt);
+    this.physics.step(dt, this.street.speedLimit(this.physics), this.street.canAdvance);
+    this.street.step(dt, this.physics);
     this.interior.step(dt, this.physics);
     this.passengers.step(dt, this.physics);
     this.view.step(dt, this.physics);

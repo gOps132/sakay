@@ -9,6 +9,7 @@ import { LATERAL } from './city/RoadRibbon';
 import type { CityStreamer } from './CityStreamer';
 import { CABIN } from './layout';
 import { createRimMaterial } from './materials';
+import { SIZE, TrafficFootprint, type VehicleKind } from './TrafficFootprint';
 
 const ROAD = CABIN.road;
 const BEHIND = 80;
@@ -39,10 +40,13 @@ export interface StreetStats {
   walkers: number;
 }
 
-type VehicleKind = 'car' | 'taxi' | 'motorbike' | 'truck' | 'jeepney' | 'oldjeepney';
 type Lane = 'oncoming' | 'overtaking' | 'leading';
 
 interface Vehicle {
+  active: boolean;
+  box: TrafficFootprint;
+  lean: number;
+  retry: number;
   kind: VehicleKind;
   lane: Lane;
   s: number;
@@ -118,7 +122,6 @@ const FLEET: [VehicleKind, Lane][] = [
   ['jeepney', 'oncoming'],
 ];
 
-const LENGTH: Record<VehicleKind, number> = { car: 3.9, taxi: 3.9, motorbike: 1.9, truck: 6, jeepney: 6, oldjeepney: 5.6 };
 
 /** Cars, motorbikes, trucks, other jeepneys and people on the sidewalks of 42E. */
 export class StreetLife {
@@ -144,6 +147,12 @@ export class StreetLife {
   private readonly scratch = new THREE.Vector3();
   private route: ActiveRoute;
   private trafficDensity = 1.0;
+  private jeepS = 0;
+  private readonly player = new TrafficFootprint();
+  private readonly candidate = new TrafficFootprint();
+  private readonly corridor = Array.from({ length: 301 }, () => new TrafficFootprint());
+  private corridorS = -Infinity;
+  private stoppingDistance = 0;
   private time = 0;
 
   constructor(
@@ -203,6 +212,7 @@ export class StreetLife {
 
     for (const [kind, lane] of FLEET) {
       this.vehicles.push({
+        active: false, box: new TrafficFootprint(), lean: 0, retry: 0,
         kind,
         lane,
         s: 0,
@@ -246,14 +256,23 @@ export class StreetLife {
   }
 
   setTraffic(value: number): void {
+    const oldCount = this.activeCount;
     this.trafficDensity = clamp(Number.isFinite(value) ? value : 1, 0, 2);
+    for (let i = this.activeCount; i < oldCount; i++) this.vehicles[i]!.active = false;
+    for (let i = oldCount; i < this.activeCount; i++) this.spawnVehicle(this.vehicles[i]!, true);
+  }
+
+  private get activeCount(): number {
+    return Math.min(this.vehicles.length, Math.round(BASE_TRAFFIC_COUNT * this.trafficDensity));
   }
 
   /** Scatter everyone afresh around `s` (start-up and route jumps). */
   populate(s: number): void {
-    this.vehicles.forEach((v, i) => {
-      this.spawnVehicle(v, s, true, i);
-    });
+    this.jeepS = s;
+    this.player.set(this.route.pose(s, this.pose));
+    this.reservePath();
+    for (const v of this.vehicles) v.active = false;
+    for (let i = 0; i < this.activeCount; i++) this.spawnVehicle(this.vehicles[i]!, true);
     this.walkers.forEach((w, i) => this.spawnWalker(w, s, randRange(-BEHIND, AHEAD), i));
   }
 
@@ -261,7 +280,7 @@ export class StreetLife {
     this.time += dt;
     this.counts.vehicles = this.counts.walkers = 0;
     for (const pool of this.pools) pool.begin();
-    this.updateVehicles(dt, physics, look, view);
+    this.updateVehicles(physics, look, view);
     this.updateWalkers(dt, physics, view);
     for (const pool of this.pools) pool.commit();
   }
@@ -299,32 +318,169 @@ export class StreetLife {
   /** Counts by kind of what is currently on the road (for diagnostics). */
   census(s: number): Record<string, number> {
     const counts: Record<string, number> = {};
-    for (const v of this.vehicles) counts[v.kind] = (counts[v.kind] ?? 0) + 1;
+    for (const v of this.vehicles) if (v.active) counts[v.kind] = (counts[v.kind] ?? 0) + 1;
     counts.walkersNear = this.walkers.filter((w) => Math.abs(this.route.delta(s, w.s)) < 80).length;
     return counts;
   }
 
-  private spawnVehicle(v: Vehicle, jeepS: number, anywhere: boolean, index: number): void {
-    const wrap = (ds: number) => this.route.wrap(jeepS + ds);
-    if (v.lane === 'oncoming') {
-      v.lateral = v.kind === 'motorbike' ? randRange(-5.2, -4.4) : randRange(-6.3, -5.9);
-      v.speed = v.kind === 'truck' ? randRange(4, 6) : randRange(5, 9);
-      // Spread the opening line-up evenly; later arrivals appear far ahead.
-      v.s = wrap(anywhere ? -40 + index * 28 + randRange(0, 14) : AHEAD - randRange(0, 60));
-      if (!anywhere) this.makeRoom(v, jeepS, AHEAD - 90, AHEAD);
-    } else if (v.lane === 'overtaking') {
-      v.lateral = v.kind === 'motorbike' ? randRange(-2.6, -2.1) : -3.3;
-      v.speed = randRange(8.5, 12);
-      v.s = wrap(anywhere ? randRange(-BEHIND, 90) : -randRange(40, BEHIND - 2));
-      this.makeRoom(v, jeepS, anywhere ? -BEHIND : 2 - BEHIND, anywhere ? 90 : -40);
-    } else {
-      v.lateral = 0;
-      v.speed = 7;
-      v.s = wrap(randRange(24, 40));
+  /** A hairpin can fold a distant part of the oncoming lane across the jeep's path. */
+  private reservePath(): void {
+    this.corridorS = this.jeepS;
+    for (let i = 0; i < this.corridor.length; i++) {
+      const pose = this.route.pose(this.jeepS + i / 4, this.pose);
+      const box = this.corridor[i]!.set(pose);
+      // Reserve the swept corners between samples, including rotation at hairpins.
+      box.w += Math.min(0.4, 0.02 + 1.2 * Math.abs(pose.kappa));
+      box.l += 0.15;
     }
   }
 
-  private updateVehicles(dt: number, physics: JeepPhysics, look: StreetLook, view: StreetView): void {
+  private conflictDistance(box: TrafficFootprint, horizon = 75): number {
+    if (Math.abs(box.x - this.player.x) > 90 || Math.abs(box.z - this.player.z) > 90) return Infinity;
+    const end = Math.min(this.corridor.length, Math.ceil(horizon * 4) + 1);
+    for (let i = 0; i < end; i++) {
+      if (this.corridor[i]!.intersects(box)) return i / 4;
+    }
+    return Infinity;
+  }
+
+  private clear(v: Vehicle, box: TrafficFootprint): boolean {
+    if (box.intersects(this.player)) return false;
+    if (v.lane !== 'leading') {
+      // Only reserve the braking zone, not every crossing in the lookahead.
+      const horizon = v.active ? this.stoppingDistance : 75;
+      const conflict = this.conflictDistance(box, horizon);
+      if (conflict !== Infinity && (!v.active || conflict <= this.conflictDistance(v.box, horizon))) return false;
+    }
+    for (let i = 0; i < this.activeCount; i++) {
+      const other = this.vehicles[i]!;
+      if (other.active && other !== v && box.intersects(other.box)) return false;
+    }
+    return true;
+  }
+
+  private spawnVehicle(v: Vehicle, anywhere: boolean): void {
+    v.active = false;
+    v.retry = 0.5;
+    v.lean = 0;
+    const incoming = v.lane === 'oncoming';
+    const leader = v.lane === 'leading';
+    const bike = v.kind === 'motorbike';
+    // Cars cannot pass between the jeep and stripe. Only bikes fit there.
+    v.lateral = incoming ? (bike ? -4 : -6) : bike ? LATERAL.centre + 0.65 : 0;
+    v.speed = incoming ? (v.kind === 'truck' ? randRange(4, 6) : randRange(5, 9)) : leader ? 7 : randRange(8.5, 12);
+    const from = leader ? 78 : incoming && !anywhere ? AHEAD - 90 : -BEHIND + 3;
+    const to = leader ? 110 : incoming ? AHEAD - 2 : anywhere && bike ? 90 : -20;
+    const start = Math.random();
+    // Spread attempts across the window even if the random source repeats.
+    for (let i = 0; i < 48; i++) {
+      const ds = from + (to - from) * ((start + i * 0.61803398875) % 1);
+      if (Math.abs(ds) < 10) continue;
+      v.s = this.route.wrap(this.jeepS + ds);
+      v.box.set(this.route.offset(v.s, v.lateral, this.pose), v.kind);
+      if (leader && this.conflictDistance(v.box) < Infinity) continue;
+      if (!this.clear(v, v.box)) continue;
+      v.active = true;
+      v.pace = v.speed;
+      v.retry = 0;
+      return;
+    }
+  }
+
+  /** Brake for slower traffic before integrating the cabin suspension and odometer. */
+  speedLimit(physics: JeepPhysics): number {
+    let limit = Infinity;
+    for (let i = 0; i < this.activeCount; i++) {
+      const v = this.vehicles[i]!;
+      if (!v.active) continue;
+      const conflict = this.conflictDistance(v.box, this.stoppingDistance + 2);
+      if (v.lane !== 'leading') {
+        limit = Math.min(limit, Math.sqrt(3.6 * Math.max(0, conflict - 1)));
+        continue;
+      }
+      const gap = this.route.delta(physics.s, v.s);
+      if (gap <= 0) continue;
+      if (conflict < gap - 12) limit = Math.min(limit, Math.sqrt(3.6 * Math.max(0, conflict - 1)));
+      const room = Math.max(0, gap + CABIN.nose - v.box.l - 2);
+      limit = Math.min(limit, Math.sqrt(3.6 * room));
+    }
+    return limit;
+  }
+
+  canAdvance = (s: number): boolean => {
+    this.candidate.set(this.route.pose(s, this.pose));
+    for (let i = 0; i < this.activeCount; i++) {
+      const v = this.vehicles[i]!;
+      if (v.active && this.candidate.intersects(v.box)) return false;
+    }
+    return true;
+  };
+
+  /** Fixed steps keep the occupancy snapshot in sync with the player at any render cap. */
+  step(dt: number, physics: JeepPhysics): void {
+    this.jeepS = physics.s;
+    this.stoppingDistance = 5 + physics.speed * physics.speed / 3.6;
+    this.player.set(physics.pose);
+    if (Math.abs(this.jeepS - this.corridorS) >= 0.125) this.reservePath();
+    for (let i = 0; i < this.activeCount; i++) {
+      const v = this.vehicles[i]!;
+      if (!v.active) {
+        v.retry -= dt;
+        if (v.retry <= 0) this.spawnVehicle(v, false);
+        continue;
+      }
+      const ds = this.route.delta(physics.s, v.s);
+      if (ds < -BEHIND || ds > AHEAD) {
+        this.spawnVehicle(v, false);
+        continue;
+      }
+      const travel = v.lane === 'oncoming' ? -1 : 1;
+      const corner = this.route.kappaAt(v.s);
+      let speed = v.speed;
+      if (v.lane === 'leading') {
+        const headway = 30 + physics.speed * physics.speed / 3.6;
+        speed = clamp(physics.speed + (headway - ds) * 0.25, 4, 16);
+      }
+      if (v.lane === 'overtaking') speed = Math.max(speed, physics.speed + 2.5);
+      if (Math.abs(corner) > 1e-3) speed = Math.min(speed, Math.sqrt(2 / Math.abs(corner)));
+      speed = Math.min(speed, v.pace + 2 * dt);
+      for (let j = 0; j < this.activeCount; j++) {
+        const o = this.vehicles[j]!;
+        if (!o.active || o === v || Math.abs(o.lateral - v.lateral) > o.box.w + v.box.w + 0.1) continue;
+        const gap = travel * this.route.delta(v.s, o.s);
+        if (gap <= 0) continue;
+        const room = Math.max(0, gap - o.box.l - v.box.l - 1.2);
+        speed = Math.min(speed, room / dt, o.pace + room * 0.5);
+      }
+      if (travel > 0 && ds < 0 && Math.abs(v.lateral) < this.player.w + v.box.w + 0.1) {
+        const room = Math.max(0, -ds - CABIN.rear - v.box.l - 1.5);
+        speed = Math.min(speed, room / dt, physics.speed + room * 0.5);
+      }
+      const next = this.route.wrap(v.s + travel * speed * dt);
+      const lean = v.kind === 'motorbike' ? clamp(travel * corner * speed * speed / 9.8, -0.14, 0.14) : 0;
+      this.candidate.set(this.route.offset(next, v.lateral, this.pose), v.kind, lean);
+      if (this.clear(v, this.candidate)) {
+        v.retry = 0;
+        v.s = next;
+        v.pace = speed;
+        v.lean = lean;
+        v.box.set(this.pose, v.kind, lean);
+      } else {
+        v.pace = 0;
+        v.lean = 0;
+        v.box.set(this.route.offset(v.s, v.lateral, this.pose), v.kind);
+        // A collapsed inside lane may have no through path. Re-enter upstream
+        // after yielding, rather than permanently blocking the whole queue.
+        v.retry += dt;
+        // Let ordinary queues clear naturally. Recover quickly only if this
+        // vehicle actually traps the player; allow longer for opposing queues.
+        const trapping = physics.speed < 0.1 && this.conflictDistance(v.box, 3) < Infinity;
+        if (v.retry > (trapping ? 2 : 12)) this.spawnVehicle(v, false);
+      }
+    }
+  }
+
+  private updateVehicles(physics: JeepPhysics, look: StreetLook, view: StreetView): void {
     const night = clamp(look.streetlight, 0, 1);
     // Overdriven lamps are what bloom and astigmatism pick up.
     this.lampMaterial.color.setScalar(0.7 + night * 7);
@@ -332,52 +488,31 @@ export class StreetLife {
 
     let closest = Infinity;
     const { x: ox, y: oz } = this.city.origin;
-    const activeCount = Math.min(this.vehicles.length, Math.round(BASE_TRAFFIC_COUNT * this.trafficDensity));
-    for (let vi = 0; vi < activeCount; vi++) {
+    for (let vi = 0; vi < this.activeCount; vi++) {
       const v = this.vehicles[vi]!;
-      const corner = this.route.kappaAt(v.s);
-      const limit = Math.abs(corner) > 1e-3 ? Math.sqrt(2 / Math.abs(corner)) : Infinity;
-      let speed = Math.min(v.speed, limit);
-      let ds = this.route.delta(physics.s, v.s);
-
-      const travel = v.lane === 'oncoming' ? -1 : 1;
-      if (v.lane === 'leading') {
-        // Rides ahead of us, holding a polite gap.
-        speed = clamp(physics.speed + (30 - ds) * 0.25, 0, 11);
-      } else if (v.lane === 'overtaking') {
-        speed = Math.max(speed, physics.speed + 2.5);
-      }
-      speed = Math.min(speed, this.following(v, travel, activeCount));
-      v.pace = speed;
-      v.s = this.route.wrap(v.s + travel * speed * dt);
-
-      ds = this.route.delta(physics.s, v.s);
-      if (ds < -BEHIND || ds > AHEAD) {
-        this.spawnVehicle(v, physics.s, false, 0);
-        ds = this.route.delta(physics.s, v.s);
-      }
-
+      if (!v.active) continue;
+      const ds = this.route.delta(physics.s, v.s);
+      const speed = v.pace;
+      const lean = v.lean;
       const pose = this.route.offset(v.s, v.lateral, this.pose);
       const forward = v.lane !== 'oncoming';
       // Models face +Z; a compass heading ψ is a yaw of π − ψ.
       const yaw = Math.PI - pose.heading + (forward ? 0 : Math.PI);
       // Match bridge elevation & road slope smoothly as vehicles climb/descend arches.
       const slopePitch = -pose.slope * (forward ? 1 : -1);
-      const turnRate = (forward ? corner : -corner) * speed * speed;
-      const lean = v.kind === 'motorbike' ? clamp(turnRate / 9.8, -0.4, 0.4) : 0;
       const bounce = Math.sin(this.time * 9 + v.speed * 7) * 0.008 * Math.min(1, speed);
       const x = pose.x - ox;
       const y = ROAD + pose.y + bounce;
       const z = pose.z - oz;
       const cabin = this.city.toCabin(pose.x, pose.z, this.scratch);
       const casts = this.canShade(cabin.x, cabin.z, view);
-      const seen = this.onScreen(cabin.x, cabin.z, LENGTH[v.kind] / 2 + (night > 0.05 ? 9 : 2), view);
+      const seen = this.onScreen(cabin.x, cabin.z, SIZE[v.kind][1] + (night > 0.05 ? 9 : 2), view);
       if (seen || casts) {
         this.counts.vehicles++;
         this.bodies[casts ? 0 : 1].get(v.kind)!.add(x, y, z, 1, 1, 1, yaw, v.color, slopePitch, lean);
         this.lamps.get(v.kind)!.add(x, y, z, 1, 1, 1, yaw, WHITE, slopePitch, lean);
         if (night > 0.05) {
-          const reach = LENGTH[v.kind] / 2 + 4;
+          const reach = SIZE[v.kind][1] + 4;
           this.beams.add(
             x + Math.sin(yaw) * reach,
             ROAD + pose.y + 0.03,
@@ -399,31 +534,6 @@ export class StreetLife {
       }
     }
     this.sweep.intensity = night * 9 * clamp(1 - Math.abs(closest) / 14, 0, 1);
-  }
-
-  /** Re-rolls a new arrival's position until it isn't on top of another vehicle. */
-  private makeRoom(v: Vehicle, jeepS: number, from: number, to: number): void {
-    for (let tries = 0; tries < 8; tries++) {
-      const crowded = this.vehicles.some(
-        (o) => o !== v && o.lane === v.lane && Math.abs(this.route.delta(v.s, o.s)) < (LENGTH[v.kind] + LENGTH[o.kind]) / 2 + 3,
-      );
-      if (!crowded) return;
-      v.s = this.route.wrap(jeepS + randRange(from, to));
-    }
-  }
-
-  /** Speed limit set by whatever is just in front in the same line of travel. */
-  private following(v: Vehicle, travel: number, activeCount: number): number {
-    let limit = Infinity;
-    for (let i = 0; i < activeCount; i++) {
-      const other = this.vehicles[i]!;
-      if (other === v || other.lane !== v.lane || Math.abs(other.lateral - v.lateral) > 1.3) continue;
-      const gap = this.route.delta(v.s, other.s) * travel;
-      const bumper = (LENGTH[v.kind] + LENGTH[other.kind]) / 2;
-      if (gap <= 0 || gap > bumper + 5) continue;
-      limit = Math.min(limit, gap < bumper ? other.pace * 0.5 : other.pace);
-    }
-    return limit;
   }
 
   private spawnWalker(w: Walker, jeepS: number, ds: number, index: number): void {
