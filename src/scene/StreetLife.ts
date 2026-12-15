@@ -150,8 +150,9 @@ export class StreetLife {
   private jeepS = 0;
   private readonly player = new TrafficFootprint();
   private readonly candidate = new TrafficFootprint();
-  private readonly corridor = Array.from({ length: 41 }, () => new TrafficFootprint());
+  private readonly corridor = Array.from({ length: 301 }, () => new TrafficFootprint());
   private corridorS = -Infinity;
+  private stoppingDistance = 0;
   private time = 0;
 
   constructor(
@@ -262,7 +263,7 @@ export class StreetLife {
   }
 
   private get activeCount(): number {
-    return Math.round(BASE_TRAFFIC_COUNT * this.trafficDensity);
+    return Math.min(this.vehicles.length, Math.round(BASE_TRAFFIC_COUNT * this.trafficDensity));
   }
 
   /** Scatter everyone afresh around `s` (start-up and route jumps). */
@@ -326,15 +327,30 @@ export class StreetLife {
   private reservePath(): void {
     this.corridorS = this.jeepS;
     for (let i = 0; i < this.corridor.length; i++) {
-      const box = this.corridor[i]!.set(this.route.pose(this.jeepS + i, this.pose));
-      box.l += 0.55;
+      const pose = this.route.pose(this.jeepS + i / 4, this.pose);
+      const box = this.corridor[i]!.set(pose);
+      // Reserve the swept corners between samples, including rotation at hairpins.
+      box.w += Math.min(0.4, 0.02 + 1.2 * Math.abs(pose.kappa));
+      box.l += 0.15;
     }
+  }
+
+  private conflictDistance(box: TrafficFootprint, horizon = 75): number {
+    if (Math.abs(box.x - this.player.x) > 90 || Math.abs(box.z - this.player.z) > 90) return Infinity;
+    const end = Math.min(this.corridor.length, Math.ceil(horizon * 4) + 1);
+    for (let i = 0; i < end; i++) {
+      if (this.corridor[i]!.intersects(box)) return i / 4;
+    }
+    return Infinity;
   }
 
   private clear(v: Vehicle, box: TrafficFootprint): boolean {
     if (box.intersects(this.player)) return false;
-    if (v.lane !== 'leading' && Math.abs(box.x - this.player.x) < 55 && Math.abs(box.z - this.player.z) < 55) {
-      for (const reserved of this.corridor) if (reserved.intersects(box)) return false;
+    if (v.lane !== 'leading') {
+      // Only reserve the braking zone, not every crossing in the lookahead.
+      const horizon = v.active ? this.stoppingDistance : 75;
+      const conflict = this.conflictDistance(box, horizon);
+      if (conflict !== Infinity && (!v.active || conflict <= this.conflictDistance(v.box, horizon))) return false;
     }
     for (let i = 0; i < this.activeCount; i++) {
       const other = this.vehicles[i]!;
@@ -353,8 +369,8 @@ export class StreetLife {
     // Cars cannot pass between the jeep and stripe. Only bikes fit there.
     v.lateral = incoming ? (bike ? -4 : -6) : bike ? LATERAL.centre + 0.65 : 0;
     v.speed = incoming ? (v.kind === 'truck' ? randRange(4, 6) : randRange(5, 9)) : leader ? 7 : randRange(8.5, 12);
-    const from = leader ? 24 : incoming && !anywhere ? AHEAD - 90 : -BEHIND + 3;
-    const to = leader ? 44 : incoming ? AHEAD - 2 : anywhere && bike ? 90 : -20;
+    const from = leader ? 78 : incoming && !anywhere ? AHEAD - 90 : -BEHIND + 3;
+    const to = leader ? 110 : incoming ? AHEAD - 2 : anywhere && bike ? 90 : -20;
     const start = Math.random();
     // Spread attempts across the window even if the random source repeats.
     for (let i = 0; i < 48; i++) {
@@ -362,6 +378,7 @@ export class StreetLife {
       if (Math.abs(ds) < 10) continue;
       v.s = this.route.wrap(this.jeepS + ds);
       v.box.set(this.route.offset(v.s, v.lateral, this.pose), v.kind);
+      if (leader && this.conflictDistance(v.box) < Infinity) continue;
       if (!this.clear(v, v.box)) continue;
       v.active = true;
       v.pace = v.speed;
@@ -375,11 +392,17 @@ export class StreetLife {
     let limit = Infinity;
     for (let i = 0; i < this.activeCount; i++) {
       const v = this.vehicles[i]!;
-      if (!v.active || v.lane === 'oncoming' || Math.abs(v.lateral) > CABIN.halfWidth + v.box.w) continue;
+      if (!v.active) continue;
+      const conflict = this.conflictDistance(v.box, this.stoppingDistance + 2);
+      if (v.lane !== 'leading') {
+        limit = Math.min(limit, Math.sqrt(3.6 * Math.max(0, conflict - 1)));
+        continue;
+      }
       const gap = this.route.delta(physics.s, v.s);
       if (gap <= 0) continue;
+      if (conflict < gap - 12) limit = Math.min(limit, Math.sqrt(3.6 * Math.max(0, conflict - 1)));
       const room = Math.max(0, gap + CABIN.nose - v.box.l - 2);
-      limit = Math.min(limit, Math.sqrt(v.pace * v.pace + 3.6 * room));
+      limit = Math.min(limit, Math.sqrt(3.6 * room));
     }
     return limit;
   }
@@ -396,8 +419,9 @@ export class StreetLife {
   /** Fixed steps keep the occupancy snapshot in sync with the player at any render cap. */
   step(dt: number, physics: JeepPhysics): void {
     this.jeepS = physics.s;
+    this.stoppingDistance = 5 + physics.speed * physics.speed / 3.6;
     this.player.set(physics.pose);
-    if (Math.abs(this.jeepS - this.corridorS) >= 0.5) this.reservePath();
+    if (Math.abs(this.jeepS - this.corridorS) >= 0.125) this.reservePath();
     for (let i = 0; i < this.activeCount; i++) {
       const v = this.vehicles[i]!;
       if (!v.active) {
@@ -413,7 +437,10 @@ export class StreetLife {
       const travel = v.lane === 'oncoming' ? -1 : 1;
       const corner = this.route.kappaAt(v.s);
       let speed = v.speed;
-      if (v.lane === 'leading') speed = clamp(physics.speed + (30 - ds) * 0.25, 0, 11);
+      if (v.lane === 'leading') {
+        const headway = 30 + physics.speed * physics.speed / 3.6;
+        speed = clamp(physics.speed + (headway - ds) * 0.25, 4, 16);
+      }
       if (v.lane === 'overtaking') speed = Math.max(speed, physics.speed + 2.5);
       if (Math.abs(corner) > 1e-3) speed = Math.min(speed, Math.sqrt(2 / Math.abs(corner)));
       speed = Math.min(speed, v.pace + 2 * dt);
@@ -445,7 +472,10 @@ export class StreetLife {
         // A collapsed inside lane may have no through path. Re-enter upstream
         // after yielding, rather than permanently blocking the whole queue.
         v.retry += dt;
-        if (v.retry > 2 && v.lane !== 'leading') this.spawnVehicle(v, false);
+        // Let ordinary queues clear naturally. Recover quickly only if this
+        // vehicle actually traps the player; allow longer for opposing queues.
+        const trapping = physics.speed < 0.1 && this.conflictDistance(v.box, 3) < Infinity;
+        if (v.retry > (trapping ? 2 : 12)) this.spawnVehicle(v, false);
       }
     }
   }

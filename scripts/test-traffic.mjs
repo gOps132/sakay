@@ -37,7 +37,8 @@ try {
         return Math.min(...u)<Math.max(...v) && Math.min(...v)<Math.max(...u);
       });
     }
-    let checks = 0, peak = 0, stops = 0, moving = 0;
+    let checks = 0, peak = 0, stops = 0, moving = 0, recoveries = 0;
+    const last = new Map();
     physics.on('doorOpen', () => stops++);
     function check(frame) {
       const boxes = [box(physics.pose,1.06,3.59,.71)];
@@ -45,7 +46,13 @@ try {
       for (const v of street.vehicles.slice(0,Math.round(14*street.traffic))) {
         if (v.active === false) continue;
         const [w,l] = size[v.kind];
-        const b = box(app.route.offset(v.s,v.lateral,{}),w,l);
+        const p = app.route.offset(v.s,v.lateral,{});
+        if (![p.x,p.z,p.heading,p.slope,v.lean,v.pace].every(Number.isFinite)) throw Error('Nonfinite traffic pose');
+        const previous = last.get(v);
+        if (previous && Math.abs(app.route.delta(previous.s,v.s))>1 && previous.ds>-79 && previous.ds<219) recoveries++;
+        last.set(v,{s:v.s,ds:app.route.delta(physics.s,v.s)});
+        if (v.lane==='leading' && v.pace===0 && !v.retry) throw Error('Parked leader');
+        const b = box(p,w+1.8*Math.abs(Math.sin(v.lean)),l+3.1*Math.abs(Math.sin(p.slope)));
         const name = `${v.kind}@${v.s.toFixed(2)}`;
         for (let i=0;i<boxes.length;i++) {
           checks++;
@@ -68,14 +75,28 @@ try {
         if (r.sharpestAhead(s,60)<r.sharpestAhead(straight,60)) straight=s;
       }
       for (const start of [straight,sharp-15,r.length-5]) {
-        physics.jumpTo(start);
+        physics.jumpTo(r.wrap(start));
         const before = physics.distance;
+        let stalled = 0;
         for (let i=0;i<4800;i++) {
-          if (i%1200===0) app.setTraffic([0,2,1,2][i/1200]);
-          if (i===4) app.setTraffic(2);
+          if (i%1200===0) app.setTraffic([2,0,1,2][i/1200]);
+          if (i===1560) app.setTraffic(2);
           if (i===1650) physics.requestStop();
-          if (i===0 || i===4 || i%1200===0) check(i);
+          if (i===1560 || i%1200===0) {
+            last.clear();
+            check(i);
+          }
+          const speed = physics.speed;
           app.fixedUpdate(1/120);
+          // The door state machine settles the last 4 cm/s at a passenger stop.
+          const settled = physics.state==='STOPPED_DOOR_OPEN' && speed<0.04;
+          if (Math.abs(physics.accelLong)>2.11 || (!settled && (speed-physics.speed)*120>2.11)) {
+            const obstacles = street.vehicles.filter(v => v.active && street.conflictDistance(v.box)<12)
+              .map(v => [v.lane,r.delta(physics.s,v.s),v.pace,street.conflictDistance(v.box)]);
+            throw Error(`Motion snap on ${code} at ${physics.s}: ${speed} -> ${physics.speed} ${JSON.stringify(obstacles)}`);
+          }
+          stalled = physics.speed<0.05 && physics.state!=='STOPPED_DOOR_OPEN' ? stalled+1 : 0;
+          if (stalled>600) throw Error(`Traffic blocked ${code} at ${physics.s} for 5s`);
           check(i);
         }
         if (physics.distance-before<30) {
@@ -86,7 +107,8 @@ try {
       }
     }
     if (peak!==28 || !stops || moving<100000) throw Error(`Insufficient coverage: ${peak}, ${stops}, ${moving}`);
-    return { checks, peak, stops, moving, collisions:0 };
+    if (recoveries > 28) throw Error(`Excessive forced relocations: ${recoveries}`);
+    return { checks, peak, stops, moving, recoveries, collisions:0 };
   }));
 } finally {
   await browser?.close();

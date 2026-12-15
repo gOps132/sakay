@@ -244,11 +244,12 @@ export class JeepPhysics {
         break;
     }
 
-    wanted = clamp(wanted, -MAX_BRAKE, MAX_ACCEL);
+    wanted = clamp(Math.min(wanted, (speedLimit - this.speed) / dt), -MAX_BRAKE, MAX_ACCEL);
     const previous = this.speed;
-    this.speed = Math.min(speedLimit, Math.max(0, this.speed + wanted * dt));
+    this.speed = Math.max(0, this.speed + wanted * dt);
     if (canAdvance && !canAdvance(this.s + this.speed * dt)) this.speed = 0;
-    this.accelLong = damp(this.accelLong, (this.speed - previous) / dt, 5, dt);
+    // A last-resort positional veto must not inject a one-tick impulse into the cabin.
+    this.accelLong = damp(this.accelLong, clamp((this.speed - previous) / dt, -MAX_BRAKE, MAX_ACCEL), 5, dt);
     this.distance += this.speed * dt;
     this.s = this.route.wrap(this.s + this.speed * dt);
     this.route.pose(this.s, this.pose);
