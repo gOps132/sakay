@@ -449,6 +449,13 @@ export class Passengers {
         r.footRig.snap(spot.x, spot.z, r.yaw, 0.105);
       }
       r.fixtureGrab.active = false;
+      r.brace = r.pose.spineTwist = 0;
+      r.lean.x.reset();
+      r.lean.y.reset();
+      if (r.mode === 'seated' && r.seat) {
+        resetCrowdAgent(r.agent, r.seat.side * CABIN.seatX, r.seat.z, r.yaw);
+        r.footRig.snap(r.agent.x, r.agent.z, r.yaw);
+      }
       r.fixtureGrab.weight = 0;
       r.fixtureGrab.kind = 'none';
     }
@@ -500,6 +507,7 @@ export class Passengers {
 
   jolt(strength: number): void {
     for (const r of this.riders) {
+      r.footRig.jolt(strength);
       r.head.impulse(this.between(-0.25, 0.25) * strength, this.between(0.3, 0.9) * strength);
       r.lean.impulse(this.between(-0.1, 0.1) * strength, this.between(-0.06, 0.1) * strength);
       r.swing.impulse(this.between(-0.6, 0.2) * strength, this.between(-0.7, 0.7) * strength);
@@ -573,12 +581,14 @@ export class Passengers {
         p.x = r.agent.x;
         p.z = r.agent.z;
         r.yaw = r.agent.yaw;
+        r.footRig.step(dt, r.agent, physics, r.figure.outfit.scale, this.staticKnees);
         if (r.mode === 'walking') {
           this.checkWalkingWaypoint(r, dt);
         }
       }
     }
     this.konduktor.syncFromAgent();
+    this.konduktor.footRig.step(dt, this.konduktor.agent, physics, 1, this.staticKnees);
     this.driverHead.step(dt, physics.lateral * 0.02, -physics.accelLong * 0.025);
   }
 
@@ -827,7 +837,7 @@ export class Passengers {
         const s = Math.min(WALK_SPEED, dist * 5.5);
         a.desiredVx = (dx / dist) * s;
         a.desiredVz = (dz / dist) * s;
-        a.baseYaw = Math.atan2(dx, dz);
+        if (s >= 0.15) a.baseYaw = Math.atan2(dx, dz);
       } else {
         a.desiredVx = 0;
         a.desiredVz = 0;
@@ -880,6 +890,7 @@ export class Passengers {
           r.exited = true;
         } else if (r.strap) {
           this.holdStrap(r, r.strap);
+          r.yaw = r.agent.yaw;
         } else {
           r.mode = 'sitting';
           r.transition = 0;
@@ -1513,7 +1524,7 @@ export class Passengers {
     if (uprightMobile) {
       pose.pelvis.x += leanX * 0.28;
       pose.pelvis.z += leanZ * 0.28;
-      pose.pelvis.y -= brace * 0.028;
+      pose.pelvis.y -= rider.footRig.dip / outfit.scale;
       // Grounded hip weight-shift sway when stopped/waiting in a jam with both feet planted.
       if (speed < 0.08 && rider.footRig.bothPlanted) {
         pose.pelvis.x += Math.sin(t * 0.92) * 0.011;
@@ -1531,8 +1542,7 @@ export class Passengers {
 
     // Layer 3: Grounded Foot-Planting & Micro-Sidestep Leg IK for upright mobile agents.
     if (uprightMobile) {
-      const stanceW = (0.1 + brace * 0.02) * outfit.scale;
-      rider.footRig.update(dt, agent.x, agent.z, rider.yaw, agent.vx, agent.vz, outfit.scale, stanceW, pose.feet);
+      rider.footRig.pose(agent, outfit.scale, pose.feet);
     } else {
       for (let i = 0; i < 2; i++) {
         const side = i === 0 ? 1 : -1;
@@ -1789,7 +1799,7 @@ export class Passengers {
     pose.headPitch += (headPitch - pose.headPitch) * ease;
     pose.headYaw += (headYaw - pose.headYaw) * ease;
     pose.headRoll += (headRoll - pose.headRoll) * ease;
-    pose.spineTwist += (twist - pose.spineTwist) * ease;
+    pose.spineTwist += (twist - pose.spineTwist) * (1 - Math.exp(-5 * dt));
 
     pose.spinePitch = spinePitch + hinge + leanZ;
     pose.spineRoll = -leanX + spineRollExtra;

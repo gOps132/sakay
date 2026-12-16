@@ -444,6 +444,27 @@ export class Figure {
     const { bind } = rig.template;
     this.setSeated(pose.sit > 0.5);
 
+    // A straight leg has only millimetres of spare reach. Lower the hips
+    // before solving rather than letting the IK clamp lift a planted sole.
+    if (pose.sit === 0) {
+      const reach = bind.thigh_L.position.distanceTo(bind.shin_L.position) +
+        bind.shin_L.position.distanceTo(bind.foot_L.position) - 0.003;
+      for (let i = 0; i < 2; i++) {
+        const hip = i === 0 ? bind.thigh_L.position : bind.thigh_R.position;
+        const ankle = pose.feet[i]!;
+        const dx = ankle.x - pose.pelvis.x - hip.x + bind.pelvis.position.x;
+        const dz = ankle.z - pose.pelvis.z - hip.z + bind.pelvis.position.z;
+        // Emergency reach limit for abrupt PBD corrections and stepwell transitions.
+        const span = Math.hypot(dx, dz);
+        if (span > 0.275) {
+          ankle.x -= dx * (1 - 0.275 / span);
+          ankle.z -= dz * (1 - 0.275 / span);
+        }
+        const maxY = ankle.y + Math.sqrt(reach * reach - Math.min(span, 0.275) ** 2);
+        pose.pelvis.y = Math.min(pose.pelvis.y, maxY - hip.y + bind.pelvis.position.y);
+      }
+    }
+
     // Torso: pelvis stays level, pitch and twist split between spine and chest.
     rig.bones.pelvis.position.copy(pose.pelvis);
     spineE.setFromEuler(scratchEuler.set(pose.spinePitch * 0.55, pose.spineTwist * 0.4, pose.spineRoll * 0.55));
