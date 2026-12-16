@@ -14,8 +14,9 @@ import { Atmosphere, type LabSettings, type MoodId } from './scene/Atmosphere';
 import type { AssetLibrary } from './scene/AssetLibrary';
 import { CityStreamer } from './scene/CityStreamer';
 import { InstancePool } from './scene/city/InstancePool';
+import type { Conductor } from './scene/Conductor';
 import { JeepInterior } from './scene/JeepInterior';
-import { Passengers } from './scene/Passengers';
+import { Passengers, type CabinContext } from './scene/Passengers';
 import { PostFX } from './scene/PostFX';
 import { StreetLife, type StreetView } from './scene/StreetLife';
 import { PAINT_DEFAULTS, type PainterlySettings } from './shaders/painterly';
@@ -62,6 +63,12 @@ export class App implements EngineClient {
   private readonly frameCost = { calls: 0, triangles: 0 };
   private readonly viewProjection = new THREE.Matrix4();
   private readonly pollPose = createRoutePose();
+  private readonly cabinContext: CabinContext = {
+    darkness: 0.5,
+    nearStop: false,
+    coastal: false,
+    interestSide: 1,
+  };
   private simTime = 0;
   private lastPollDistance = -999;
   private _exteriorFps = DEFAULT_FPS;
@@ -225,7 +232,7 @@ export class App implements EngineClient {
       this.sound.bump(strength);
     });
     this.physics.on('doorOpen', () => {
-      this.passengers.onDoorOpen();
+      this.passengers.onDoorOpen(this.isNearRushHub());
       this.sound.doorHiss(true);
     });
     this.physics.on('doorClose', () => {
@@ -299,6 +306,11 @@ export class App implements EngineClient {
 
   get crowd(): number {
     return this.passengers.crowd;
+  }
+
+  /** The Mango Jeep konduktor ("plete" fare collector). */
+  get konduktor(): Conductor {
+    return this.passengers.konduktor;
   }
 
   setCrowd(value: number): void {
@@ -497,7 +509,10 @@ export class App implements EngineClient {
       rain: look.rain,
       windshieldGlow: windshield.copy(look.skyHorizon).multiplyScalar(0.32),
     });
-    if (!this.paused) this.passengers.update(rideDt, physics);
+    if (!this.paused) {
+      this.refreshCabinContext(look.ledIntensity);
+      this.passengers.update(rideDt, physics, this.cabinContext);
+    }
     let splitSpec: { active: boolean; exteriorTick: boolean } | undefined;
     if (this.splitFpsActive) {
       this.exteriorAccum += dt;
@@ -575,7 +590,53 @@ export class App implements EngineClient {
     this.scene.remove(wardrobe);
     this.passengers.stage(false);
   }
+
+  private refreshCabinContext(ledIntensity: number): void {
+    const route = this.route;
+    const len = route.length;
+    const s = this.physics.s;
+    let nearStop =
+      this.physics.state === 'SLOWING_FOR_STOP' || this.physics.state === 'STOPPED_DOOR_OPEN';
+    if (!nearStop && len > 0) {
+      for (let i = 0; i < route.stops.length; i++) {
+        const stopS = route.stops[i]!.s;
+        let ds = Math.abs(stopS - s);
+        if (ds > len * 0.5) ds = len - ds;
+        if (ds < 55) {
+          nearStop = true;
+          break;
+        }
+      }
+    }
+    const frac = len > 0 ? s / len : 0;
+    const coastal = route.coastal && (frac < 0.35 || this.physics.pose.y > 0.6);
+    this.cabinContext.darkness = clamp((ledIntensity - 0.14) / 0.68, 0, 1);
+    this.cabinContext.nearStop = nearStop;
+    this.cabinContext.coastal = coastal;
+    this.cabinContext.interestSide = nearStop || coastal ? 1 : this.physics.curve < -0.25 ? -1 : 1;
+  }
+
+  private isNearRushHub(): boolean {
+    const route = this.route;
+    const len = route.length;
+    const s = this.physics.s;
+    if (len <= 0 || route.stops.length === 0) return false;
+    let nearest = route.stops[0]!;
+    let best = Infinity;
+    for (let i = 0; i < route.stops.length; i++) {
+      const stop = route.stops[i]!;
+      let ds = Math.abs(stop.s - s);
+      if (ds > len * 0.5) ds = len - ds;
+      if (ds < best) {
+        best = ds;
+        nearest = stop;
+      }
+    }
+    return best < 220 && RUSH_HUB_PATTERN.test(nearest.name);
+  }
 }
+
+const RUSH_HUB_PATTERN = /IT\s*Park|JY\s*Square|Capitol|Tabunok|SM\s*Seaside|Parkmall|Ayala|Colon|Urgello|Carbon|Fuente|Mandaue/i;
 
 function seedFromUrl(): number {
   const param = Number.parseInt(new URLSearchParams(location.search).get('seed') ?? '', 10);

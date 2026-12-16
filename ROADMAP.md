@@ -13,11 +13,11 @@ Agreed next steps for sakay. Each part has a tracking issue on
   - [x] Authentic swaying grab handles: overhead tubular rail clamps, flexible strap webbing, rigid clear acrylic ad-insert housing with a rounded bottom grip bar, two-stage pendulum physics, neighbour damping.
   - [x] Exact cabin shell and fixtures: curved ceiling cove, twin overhead AC louver vents with round directional nozzles, perforated dot-matrix window film and emergency window latches, pillar-mounted red glass-breaker hammer, bench bolsters, under-seat wheel wells, ribbed anti-slip aisle flooring, stainless stanchions, dynamic overhead route signboard, tap-card reader and fare box by the driver.
 
-- [ ] **3. Richer NPC behaviours and cramped-jeep spatial awareness** — [#3](https://github.com/gOps132/sakay/issues/3)
-  - [ ] Commuter micro-behaviours: scrolling and texting on phones (thumb motion, downward gaze, screen glow), looking left and right out of the windows at stops and sea views, glancing across the aisle, nodding off against the window pillar, bracing on hard braking, checking watch or phone before standing up.
-  - [ ] Crowded rush-hour awareness ("sikit-sikit" / *iswag gamay*): peak boarding waves and dynamic occupancy.
-  - [ ] Seat-scooting and a build-aware personal-space solver that prevents shoulder and knee clipping.
-  - [ ] Tight-aisle yielding: standing riders pivot sideways and tuck bags to let boarding and alighting passengers squeeze past, with queued doorway flow.
+- [x] **3. Richer NPC behaviours and cramped-jeep spatial awareness** — [#3](https://github.com/gOps132/sakay/issues/3)
+  - [x] Commuter micro-behaviours: scrolling and texting on phones (thumb motion, downward gaze, screen glow), looking left and right out of the windows at stops and sea views, glancing across the aisle, nodding off against the window pillar, bracing on hard braking, checking watch or phone before standing up.
+  - [x] Crowded rush-hour awareness ("sikit-sikit" / *iswag gamay*): peak boarding waves and dynamic occupancy.
+  - [x] Seat-scooting and a build-aware personal-space solver that prevents shoulder and knee clipping.
+  - [x] Tight-aisle yielding: standing riders pivot sideways and tuck bags to let boarding and alighting passengers squeeze past, with queued doorway flow.
 
 - [x] **4. Dynamic 53-route Cebu map, Fresnel sea views & vague atmospheric building impressions** *(supersedes bespoke 42E landmark exteriors — [#4](https://github.com/gOps132/sakay/issues/4))*
   - [x] Interactive 53-route Metro Cebu picker map (`M` / Route pill) with real Cebu & Mactan coastline silhouette, coastal sea-view filter, instant search, hover previews and click-to-jump along the active loop.
