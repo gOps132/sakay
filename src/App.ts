@@ -20,7 +20,14 @@ import { PostFX } from './scene/PostFX';
 import { StreetLife, type StreetView } from './scene/StreetLife';
 import { PAINT_DEFAULTS, type PainterlySettings } from './shaders/painterly';
 import { Hud } from './ui/Hud';
-import { clearLabSettings, loadLabSettings, saveLabSettings } from './ui/LabStorage';
+import {
+  buildLabShareUrl,
+  clearLabSettings,
+  loadLabSettings,
+  parseLabSettingsFromUrl,
+  saveLabSettings,
+  type StoredLabSettings,
+} from './ui/LabStorage';
 import type { PerfSnapshot } from './ui/PerfHud';
 
 /** What is streamed in and what the last frame culled. */
@@ -74,21 +81,25 @@ export class App implements EngineClient {
     const startPose = initialRoute.pose(startS, createRoutePose());
 
     const saved = loadLabSettings();
+    const fromUrl = parseLabSettingsFromUrl();
 
     this.engine = new Engine(container);
-    const hasUrlFps = hasUrlParam('fps');
-    const urlFps = fpsFromUrl();
-    if (hasUrlFps) {
-      this.engine.targetFps = urlFps;
-      this._exteriorFps = urlFps > 0 ? clamp(Math.round(urlFps), 4, 60) : 60;
-    } else if (saved?.cadence) {
-      const cabinFps = saved.cadence.cabinFps ?? DEFAULT_FPS;
-      this.engine.targetFps = cabinFps;
-      this._exteriorFps = saved.cadence.exteriorFps ?? cabinFps;
-    } else {
-      this.engine.targetFps = DEFAULT_FPS;
-      this._exteriorFps = DEFAULT_FPS;
+    let cabinFps = DEFAULT_FPS;
+    let exteriorFps = DEFAULT_FPS;
+    if (saved?.cadence) {
+      cabinFps = saved.cadence.cabinFps ?? DEFAULT_FPS;
+      exteriorFps = saved.cadence.exteriorFps ?? cabinFps;
     }
+    if (fromUrl?.fps !== undefined) {
+      cabinFps = fromUrl.fps;
+      exteriorFps = fromUrl.fps > 0 ? clamp(Math.round(fromUrl.fps), 4, 60) : 60;
+    }
+    if (fromUrl?.cadence) {
+      if (fromUrl.cadence.cabinFps !== undefined) cabinFps = fromUrl.cadence.cabinFps;
+      if (fromUrl.cadence.exteriorFps !== undefined) exteriorFps = fromUrl.cadence.exteriorFps;
+    }
+    this.engine.targetFps = cabinFps;
+    this._exteriorFps = exteriorFps;
 
     this.atmosphere = new Atmosphere(this.scene, this.engine.renderer, startPose.heading);
     if (saved?.mood) this.atmosphere.setMood(saved.mood, true);
@@ -97,12 +108,20 @@ export class App implements EngineClient {
         if (value !== undefined) this.atmosphere.set(key, value);
       }
     }
+    if (fromUrl?.mood) this.atmosphere.setMood(fromUrl.mood, true);
+    if (fromUrl?.atmosphere) {
+      for (const [key, value] of Object.entries(fromUrl.atmosphere) as [keyof LabSettings, number | undefined][]) {
+        if (value !== undefined) this.atmosphere.set(key, value);
+      }
+    }
 
-    if (saved?.mix) {
-      if (saved.mix.master !== undefined) this.sound.settings.master = saved.mix.master;
-      if (saved.mix.ambience !== undefined) this.sound.settings.ambience = saved.mix.ambience;
-      if (saved.mix.musicOn !== undefined) this.sound.settings.musicOn = saved.mix.musicOn;
-      if (saved.mix.ambienceOn !== undefined) this.sound.settings.ambienceOn = saved.mix.ambienceOn;
+    const mergedMix =
+      saved?.mix || fromUrl?.mix ? { ...saved?.mix, ...fromUrl?.mix } : undefined;
+    if (mergedMix) {
+      if (mergedMix.master !== undefined) this.sound.settings.master = mergedMix.master;
+      if (mergedMix.ambience !== undefined) this.sound.settings.ambience = mergedMix.ambience;
+      if (mergedMix.musicOn !== undefined) this.sound.settings.musicOn = mergedMix.musicOn;
+      if (mergedMix.ambienceOn !== undefined) this.sound.settings.ambienceOn = mergedMix.ambienceOn;
       this.sound.applySettings();
     }
 
@@ -110,10 +129,12 @@ export class App implements EngineClient {
     this.interior = new JeepInterior(this.atmosphere.film, this.atmosphere.rainGlass);
     this.interior.setRouteSign(initialRoute.code, initialRoute.name);
     this.passengers = new Passengers(this.interior.straps, assets, this.seed);
-    if (saved?.street?.crowd !== undefined) this.passengers.setCrowd(saved.street.crowd);
+    const initialCrowd = fromUrl?.street?.crowd ?? saved?.street?.crowd;
+    if (initialCrowd !== undefined) this.passengers.setCrowd(initialCrowd);
     this.city = new CityStreamer(initialRoute, routeEngine.coast);
     this.street = new StreetLife(initialRoute, this.city, routeEngine.coast);
-    if (saved?.street?.traffic !== undefined) this.street.setTraffic(saved.street.traffic);
+    const initialTraffic = fromUrl?.street?.traffic ?? saved?.street?.traffic;
+    if (initialTraffic !== undefined) this.street.setTraffic(initialTraffic);
     this.street.populate(this.physics.s);
     this.streetView = { frustum: new THREE.Frustum(), sunDir: this.atmosphere.sunDir };
     this.view = new SeatedCamera(this.engine.renderer.domElement);
@@ -123,11 +144,12 @@ export class App implements EngineClient {
       cabin: [this.interior.group, this.passengers.group, this.atmosphere.dustPoints],
       shadowLights: [this.atmosphere.sunLight],
     });
-    if (saved?.analog !== undefined) this.post.analogFinish = saved.analog;
+    const initialAnalog = fromUrl?.analog ?? saved?.analog;
+    if (initialAnalog !== undefined) this.post.analogFinish = initialAnalog;
     const restoredPaint: Partial<PainterlySettings> = {
       ...PAINT_DEFAULTS,
       ...saved?.painterly,
-      ...(hasUrlParam('painterly') ? { strength: painterlyFromUrl() } : {}),
+      ...fromUrl?.painterly,
     };
     this.post.setPainterly(restoredPaint);
     this.engine.renderer.info.autoReset = false;
@@ -152,6 +174,8 @@ export class App implements EngineClient {
         },
         saveLab: () => this.persistLab(),
         clearLab: () => clearLabSettings(),
+        shareUrl: () => this.shareUrl(),
+        captureScreenshot: () => this.captureScreenshotBlob(),
         selectRoute: (code, fraction) => this.setRoute(code, fraction),
         jumpTo: (s) => this.physics.jumpTo(s),
         readPerf: () => this.perf,
@@ -334,10 +358,10 @@ export class App implements EngineClient {
     return this.post.exteriorRenderCount;
   }
 
-  /** Persists current Atmosphere Lab settings to localStorage. */
-  persistLab(): void {
+  /** Snapshots the current Atmosphere Lab settings for localStorage or URL sharing. */
+  captureLabSettings(): StoredLabSettings {
     const t = this.atmosphere.target;
-    saveLabSettings({
+    return {
       painterly: { ...this.painterly },
       cadence: {
         cabinFps: this.engine.targetFps > 0 ? this.engine.targetFps : 60,
@@ -361,6 +385,33 @@ export class App implements EngineClient {
       },
       mix: { ...this.sound.settings },
       analog: this.post.analogFinish,
+    };
+  }
+
+  /** Persists current Atmosphere Lab settings to localStorage. */
+  persistLab(): void {
+    saveLabSettings(this.captureLabSettings());
+  }
+
+  /** Builds a shareable URL capturing all active Atmosphere Lab settings. */
+  shareUrl(): string {
+    const existingSeed = new URLSearchParams(window.location.search).get('seed');
+    return buildLabShareUrl(this.captureLabSettings(), {
+      route: this.route.code,
+      seed: existingSeed && existingSeed.trim() ? existingSeed.trim() : null,
+    });
+  }
+
+  /** Captures a clean, full-resolution PNG of the WebGL canvas with no HUD overlay. */
+  captureScreenshotBlob(): Promise<Blob> {
+    // Force a synchronous composite pass right before snapshotting (preserveDrawingBuffer is false).
+    this.post.render();
+    const canvas = this.engine.renderer.domElement;
+    return new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('Failed to encode screenshot PNG'));
+      }, 'image/png');
     });
   }
 
@@ -526,30 +577,9 @@ export class App implements EngineClient {
   }
 }
 
-function hasUrlParam(name: string): boolean {
-  const value = new URLSearchParams(location.search).get(name);
-  return value !== null && value !== '';
-}
-
 function seedFromUrl(): number {
   const param = Number.parseInt(new URLSearchParams(location.search).get('seed') ?? '', 10);
   return Number.isNaN(param) ? Math.floor(Math.random() * 1e9) : param;
-}
-
-/** `?fps=24|30|60|uncapped`; anything else is the default. */
-function fpsFromUrl(): number {
-  const param = new URLSearchParams(location.search).get('fps');
-  if (param === 'uncapped') return 0;
-  return param === '30' || param === '60' ? Number(param) : DEFAULT_FPS;
-}
-
-/** `?painterly=0|off|0..1`; omitted falls back to `PAINT_DEFAULTS.strength`. */
-function painterlyFromUrl(): number {
-  const param = new URLSearchParams(location.search).get('painterly');
-  if (param === null || param === '') return PAINT_DEFAULTS.strength;
-  if (param === 'off' || param === 'false') return 0;
-  const value = Number(param);
-  return Number.isFinite(value) ? value : PAINT_DEFAULTS.strength;
 }
 
 const windshield = new THREE.Color();

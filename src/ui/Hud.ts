@@ -13,6 +13,8 @@ export interface HudActions {
   setAnalog(enabled: boolean): void;
   saveLab(): void;
   clearLab(): void;
+  shareUrl(): string;
+  captureScreenshot(): Promise<Blob>;
   painterly: Readonly<PainterlySettings>;
   setPainterly(values: Partial<PainterlySettings>): void;
   selectRoute(code: string, fraction?: number): void;
@@ -51,9 +53,13 @@ const SLIDERS: { key: keyof LabSettings; label: string; min: number; max: number
 export class Hud {
   private idleTimer = 0;
   private toastTimer = 0;
+  private shareTimer = 0;
+  private screenshotTimer = 0;
   private dragDepth = 0;
   private analog = true;
   private labOpen = false;
+  private hudHidden = false;
+  private capturingScreenshot = false;
   private paused = false;
   private leg = -1;
   private route: ActiveRoute;
@@ -203,7 +209,32 @@ export class Hud {
     this.map.dispose();
     window.clearTimeout(this.idleTimer);
     window.clearTimeout(this.toastTimer);
+    window.clearTimeout(this.shareTimer);
+    window.clearTimeout(this.screenshotTimer);
+    this.root.inert = false;
+    this.root.removeAttribute('aria-hidden');
+    this.root.classList.remove('hud-hidden');
     this.root.innerHTML = '';
+  }
+
+  toggleHudHidden(force?: boolean): boolean {
+    const next = force ?? !this.hudHidden;
+    if (next === this.hudHidden) return this.hudHidden;
+    this.hudHidden = next;
+    if (next) {
+      if (document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement)) {
+        document.activeElement.blur();
+      }
+      this.root.classList.add('hud-hidden');
+      this.root.inert = true;
+      this.root.setAttribute('aria-hidden', 'true');
+    } else {
+      this.root.inert = false;
+      this.root.removeAttribute('aria-hidden');
+      this.root.classList.remove('hud-hidden');
+      this.wake();
+    }
+    return this.hudHidden;
   }
 
   private q<T extends HTMLElement = HTMLElement>(selector: string): T {
@@ -213,14 +244,18 @@ export class Hud {
   }
 
   private wake = (): void => {
-    this.root.classList.remove('idle');
     document.body.classList.remove('idle');
+    if (!this.hudHidden) this.root.classList.remove('idle');
     window.clearTimeout(this.idleTimer);
     this.idleTimer = window.setTimeout(this.sleep, IDLE_MS);
   };
 
   private sleep = (): void => {
     if (this.paused) return;
+    if (this.hudHidden) {
+      document.body.classList.add('idle');
+      return;
+    }
     const hovered = this.root.querySelector('.panel:hover') !== null;
     const keyboard = this.root.querySelector(':focus-visible') !== null;
     if (this.labOpen || this.map.visible || hovered || keyboard) {
@@ -286,6 +321,12 @@ export class Hud {
             break;
           case 'next':
             this.step(1);
+            break;
+          case 'share':
+            void this.shareSettings();
+            break;
+          case 'screenshot':
+            void this.copyScreenshot();
             break;
           case 'reset':
             this.atmosphere.reset();
@@ -377,34 +418,31 @@ export class Hud {
       'keydown',
       (event) => {
         if (event.metaKey || event.ctrlKey || event.altKey) return;
-        if (event.target instanceof HTMLSelectElement) return;
-        if (event.target instanceof HTMLInputElement && event.target.type !== 'range') {
-          if (event.code === 'Escape' && this.map.visible) this.toggleMap(false);
+        if (event.code === 'Escape') {
+          if (!event.repeat) this.toggleHudHidden();
           return;
         }
+        if (event.target instanceof HTMLSelectElement) return;
+        if (event.target instanceof HTMLInputElement && event.target.type !== 'range') return;
         if (event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
         switch (event.code) {
           case 'Space':
-            if (this.map.visible) return;
-            if (event.target instanceof HTMLButtonElement && event.target.dataset.action !== 'pause' && event.target.matches(':focus-visible')) return;
+            if (this.map.visible && !this.hudHidden) return;
+            if (!this.hudHidden && event.target instanceof HTMLButtonElement && event.target.dataset.action !== 'pause' && event.target.matches(':focus-visible')) return;
             event.preventDefault();
             if (!event.repeat) this.actions.togglePause();
             break;
           case 'KeyL':
-            this.toggleLab();
+            if (!this.hudHidden) this.toggleLab();
             break;
           case 'KeyM':
-            this.toggleMap();
+            if (!this.hudHidden) this.toggleMap();
             break;
           case 'KeyP':
-            if (!event.repeat) this.togglePerf();
+            if (!this.hudHidden && !event.repeat) this.togglePerf();
             break;
           case 'KeyR':
             this.actions.recenter();
-            break;
-          case 'Escape':
-            if (this.map.visible) this.toggleMap(false);
-            else if (this.labOpen) this.toggleLab();
             break;
           case 'Digit1':
             this.chooseMood('golden');
@@ -487,6 +525,72 @@ export class Hud {
     this.q('[data-action="perf"]').setAttribute('aria-pressed', String(this.perf.toggle()));
   }
 
+  private async shareSettings(): Promise<void> {
+    const button = this.q<HTMLButtonElement>('[data-action="share"]');
+    const url = this.actions.shareUrl();
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) copied = fallbackCopyText(url);
+    window.clearTimeout(this.shareTimer);
+    button.classList.remove('copied', 'failed');
+    if (copied) {
+      button.textContent = 'Link copied';
+      button.classList.add('copied');
+    } else {
+      button.textContent = 'Copy blocked';
+      button.classList.add('failed');
+      this.toast('Clipboard permission blocked');
+    }
+    this.shareTimer = window.setTimeout(() => {
+      button.textContent = 'Share';
+      button.classList.remove('copied', 'failed');
+    }, 2000);
+  }
+
+  private async copyScreenshot(): Promise<void> {
+    if (this.capturingScreenshot) return;
+    this.capturingScreenshot = true;
+    const button = this.q<HTMLButtonElement>('[data-action="screenshot"]');
+    const label = this.q('.screenshot-label');
+    try {
+      if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+        throw new Error('Clipboard image API unavailable');
+      }
+      const blob = await this.actions.captureScreenshot();
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      this.showScreenshotFeedback(button, label, 'copied', 'Copied');
+    } catch (error) {
+      const denied = error instanceof DOMException && error.name === 'NotAllowedError';
+      this.showScreenshotFeedback(button, label, 'failed', denied ? 'Blocked' : 'Failed');
+      this.toast(denied ? 'Clipboard permission blocked' : 'Could not copy screenshot');
+    } finally {
+      this.capturingScreenshot = false;
+    }
+  }
+
+  private showScreenshotFeedback(
+    button: HTMLButtonElement,
+    label: HTMLElement,
+    state: 'copied' | 'failed',
+    text: string,
+  ): void {
+    window.clearTimeout(this.screenshotTimer);
+    button.classList.remove('copied', 'failed');
+    button.classList.add(state);
+    label.textContent = text;
+    this.screenshotTimer = window.setTimeout(() => {
+      button.classList.remove('copied', 'failed');
+      label.textContent = '';
+    }, 1900);
+  }
+
   private step(by: number): void {
     const count = this.route.stops.length;
     if (count === 0) return;
@@ -540,6 +644,24 @@ export class Hud {
   }
 }
 
+function fallbackCopyText(text: string): boolean {
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-9999px';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 function slider(label: string, attributes: string): string {
   return `<label class="slider"><span>${label}</span><output></output><input type="range" ${attributes} aria-label="${label}"></label>`;
 }
@@ -583,7 +705,16 @@ function template(route: ActiveRoute): string {
       <button type="button" data-action="lab" aria-pressed="false" title="Atmosphere Lab (L)">Lab <kbd>L</kbd></button>
     </div>
 
-    <nav class="panel corner bottom-left group" aria-label="Mood">${moods}</nav>
+    <div class="corner bottom-left">
+      <nav class="panel group" aria-label="Mood">${moods}</nav>
+      <button type="button" class="panel screenshot-btn" data-action="screenshot" title="Copy screenshot to clipboard" aria-label="Copy screenshot to clipboard">
+        <svg class="icon-camera" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.75 7.5A1.75 1.75 0 0 1 4.5 5.75h1.85l1.05-1.58A1.2 1.2 0 0 1 8.4 3.65h3.2a1.2 1.2 0 0 1 1 .52l1.05 1.58h1.85a1.75 1.75 0 0 1 1.75 1.75v6.75A1.75 1.75 0 0 1 15.5 16h-11a1.75 1.75 0 0 1-1.75-1.75V7.5Z" />
+          <circle cx="10" cy="10.75" r="2.75" />
+        </svg>
+        <span class="screenshot-label" aria-live="polite"></span>
+      </button>
+    </div>
 
     <div class="corner bottom-right">
       <div class="panel group" aria-label="Sound">
@@ -634,9 +765,12 @@ function template(route: ActiveRoute): string {
       <h3>Mix</h3>
       ${slider('Master Volume', 'data-volume="master" min="0" max="1" step="0.01"')}
       ${slider('Ambience Volume', 'data-volume="ambience" min="0" max="1" step="0.01"')}
-      <button type="button" class="reset" data-action="reset">Reset</button>
+      <div class="lab-actions">
+        <button type="button" class="lab-action" data-action="share" title="Copy shareable link with current settings">Share</button>
+        <button type="button" class="lab-action reset" data-action="reset">Reset</button>
+      </div>
       <button type="button" class="perf-toggle" data-action="perf" aria-pressed="false" title="Performance counters (P)">Perf <kbd>P</kbd></button>
-      <p class="hint">Drag to look · double-click or R to re-centre · 1 2 3 moods · M routes · P perf</p>
+      <p class="hint">Drag to look · double-click or R to re-centre · 1 2 3 moods · M routes · P perf · Esc hide HUD</p>
       <p class="hint">${route.attribution}</p>
     </aside>
 
