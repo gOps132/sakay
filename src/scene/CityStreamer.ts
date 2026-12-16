@@ -31,6 +31,25 @@ const STATION = 8;
 const STATIONS_BEHIND = 12;
 const STATIONS_AHEAD = 28;
 const HASH_CELL = 64;
+
+/** Broad, arched palm leaves with a raised midrib and a drooping tip.
+ * Keep the same silhouette at both levels of detail. */
+function palmFrond(segments: number, rings: number): THREE.BufferGeometry {
+  const geometry = new THREE.SphereGeometry(1, segments, rings);
+  const position = geometry.getAttribute('position');
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i);
+    const y = position.getY(i);
+    const z = position.getZ(i);
+    const t = (z + 1) * 0.5;
+    const arch = 0.48 * Math.sin(Math.PI * t) - 0.38 * t * t;
+    const fold = 0.12 * Math.abs(x);
+    position.setXYZ(i, x * (1.12 - 0.35 * t), y * 0.16 + arch - fold, z + 0.92);
+  }
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
 /** Infill must keep this far from every road centreline. */
 const ROAD_CLEAR = 7.4;
 
@@ -182,10 +201,10 @@ export class CityStreamer {
     );
     const cylinder = geometry(new THREE.CylinderGeometry(1, 1, 1, 9));
     const blob = geometry(new THREE.IcosahedronGeometry(1, 2));
-    const frond = geometry(new THREE.SphereGeometry(1, 8, 6).translate(0, 0, 0.92));
+    const frond = geometry(palmFrond(12, 8));
     const midCylinder = geometry(new THREE.CylinderGeometry(1, 1, 1, 5, 1, true));
     const midBlob = geometry(new THREE.IcosahedronGeometry(1, 1));
-    const midFrond = geometry(new THREE.SphereGeometry(1, 5, 4).translate(0, 0, 0.92));
+    const midFrond = geometry(palmFrond(8, 6));
     const sag = geometry(
       new THREE.TubeGeometry(
         new THREE.QuadraticBezierCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -0.75, 0.5), new THREE.Vector3(0, 0, 1)),
@@ -614,7 +633,7 @@ export class CityStreamer {
     const tier = this.tierAt(x, z);
     if (tier === 2) return;
     const pools = this.tiers[tier];
-    this.trunk(pools, x, z, 0.14 * scale, height);
+    this.trunk(pools, x, z, 0.19 * scale, height);
     const color = LEAF_COLORS[Math.floor(hash(seed, 9) * LEAF_COLORS.length)]!;
     const clumps = tier === 0 ? 6 : 4;
     const fill = tier === 0 ? 1 : 1.18;
@@ -633,26 +652,41 @@ export class CityStreamer {
   }
 
   private palm(x: number, z: number, scale: number, seed: number, near: boolean): void {
-    const height = 5.4 * scale;
+    const height = (5.05 + hash(seed, 13) * 0.95) * scale;
     if (near) this.occluders.push(occluder(x, z, 2.4 * scale, 2.4 * scale, 0, ROAD + height - 0.7, ROAD + height + 0.4, 0.5));
     const tier = this.tierAt(x, z);
     if (tier === 2) return;
     const pools = this.tiers[tier];
-    this.trunk(pools, x, z, 0.11 * scale, height);
-    const color = LEAF_COLORS[Math.floor(hash(seed, 11) * LEAF_COLORS.length)]!;
-    const count = tier === 0 ? 8 : 6;
+    // Slender enough to read as a tropical palm up close, substantial enough for vertical accents.
+    this.trunk(pools, x, z, 0.15 * scale, height);
+    const baseIdx = Math.floor(hash(seed, 11) * LEAF_COLORS.length);
+    const crownColor = LEAF_COLORS[baseIdx]!;
+    // A fuller crown heart anchors nearby fronds and consolidates distant palms into olive-green clusters.
+    const crownFill = tier === 0 ? 1.0 : 1.28;
+    pools.canopies.add(
+      x - this.origin.x, ROAD + height + 0.08 * scale, z - this.origin.y,
+      0.72 * scale * crownFill, 0.44 * scale * crownFill, 0.72 * scale * crownFill, seed * 0.37, crownColor,
+    );
+    const count = tier === 0 ? 9 : 7;
+    const widthBoost = tier === 0 ? 1.0 : 1.18;
+    const rotation = hash(seed, 19) * Math.PI * 2;
     for (let i = 0; i < count; i++) {
-      const yaw = (i / count) * Math.PI * 2 + hash(seed, i);
+      const yaw = rotation + (i / count) * Math.PI * 2 + (hash(seed, i) - 0.5) * 0.32;
+      const raised = i % 3 === 0;
+      const length = (raised ? 1.05 : 1.22) + hash(seed, i, 3) * 0.16;
+      // Subtle sun/shadow olive-green variation across fronds feeds richer brushwork & pigment grouping.
+      const leafColor = LEAF_COLORS[(baseIdx + (raised ? 1 : i % 2 === 0 ? 0 : 2)) % LEAF_COLORS.length]!;
       pools.fronds.add(
         x - this.origin.x,
         ROAD + height,
         z - this.origin.y,
-        0.28 * scale,
-        0.05,
-        1.15 * scale,
+        (0.38 + hash(seed, i, 4) * 0.09) * scale * widthBoost,
+        scale,
+        length * scale,
         yaw,
-        color,
-        0.12 + hash(seed, i, 2) * 0.4,
+        leafColor,
+        (raised ? -0.24 : 0.08) + hash(seed, i, 2) * 0.23,
+        (hash(seed, i, 5) - 0.5) * 0.42,
       );
     }
   }

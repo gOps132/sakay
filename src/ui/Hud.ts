@@ -7,9 +7,14 @@ import { RouteMap } from './RouteMap';
 
 export interface HudActions {
   setMood(mood: MoodId): void;
-  lugar(): void;
+  togglePause(): void;
   recenter(): void;
+  analog(): boolean;
   setAnalog(enabled: boolean): void;
+  saveLab(): void;
+  clearLab(): void;
+  shareUrl(): string;
+  captureScreenshot(): Promise<Blob>;
   painterly: Readonly<PainterlySettings>;
   setPainterly(values: Partial<PainterlySettings>): void;
   selectRoute(code: string, fraction?: number): void;
@@ -17,6 +22,11 @@ export interface HudActions {
   readPerf(): PerfSnapshot;
   targetFps(): number;
   setTargetFps(fps: number): void;
+  setCabinFps(fps: number): void;
+  exteriorFps(): number;
+  setExteriorFps(fps: number): void;
+  resetCadence(): void;
+  invalidateExterior(): void;
   traffic(): number;
   setTraffic(value: number): void;
   crowd(): number;
@@ -43,9 +53,14 @@ const SLIDERS: { key: keyof LabSettings; label: string; min: number; max: number
 export class Hud {
   private idleTimer = 0;
   private toastTimer = 0;
+  private shareTimer = 0;
+  private screenshotTimer = 0;
   private dragDepth = 0;
   private analog = true;
   private labOpen = false;
+  private hudHidden = false;
+  private capturingScreenshot = false;
+  private paused = false;
   private leg = -1;
   private route: ActiveRoute;
   private readonly map: RouteMap;
@@ -83,6 +98,7 @@ export class Hud {
     this.syncPainterly();
     this.syncSliders();
     this.syncTrafficCrowd();
+    this.syncAnalog();
     this.syncAudio();
     this.wake();
     sound.onTrack = (name) => this.toast(`♪ ${name}`);
@@ -116,6 +132,16 @@ export class Hud {
     for (const button of this.root.querySelectorAll<HTMLButtonElement>('button[data-fps]')) {
       button.setAttribute('aria-pressed', String(Number(button.dataset.fps) === cap));
     }
+    const cabin = this.root.querySelector<HTMLInputElement>('input[data-cadence="cabin"]');
+    if (cabin) {
+      cabin.value = String(cap > 0 ? cap : 60);
+      this.syncOutput(cabin);
+    }
+    const exterior = this.root.querySelector<HTMLInputElement>('input[data-cadence="exterior"]');
+    if (exterior) {
+      exterior.value = String(this.actions.exteriorFps());
+      this.syncOutput(exterior);
+    }
   }
 
   syncPainterly(): void {
@@ -138,11 +164,20 @@ export class Hud {
     }
   }
 
-  setRideStatus(requested: boolean, speedKmh: number, stopped: boolean): void {
-    const button = this.q<HTMLButtonElement>('[data-action="lugar"]');
-    button.classList.toggle('requested', requested);
-    button.setAttribute('aria-pressed', String(requested));
-    const status = stopped ? 'stopped' : requested ? 'pulling over' : `${Math.round(speedKmh)} km/h`;
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    const button = this.q<HTMLButtonElement>('[data-action="pause"]');
+    const action = paused ? 'Resume' : 'Pause';
+    this.q('[data-action="pause"] span').textContent = action;
+    button.title = `${action} ride (Space)`;
+    button.classList.toggle('paused', paused);
+    if (paused) this.q('.ride-status').textContent = 'paused';
+    this.syncAudio();
+    this.wake();
+  }
+
+  setRideStatus(speedKmh: number, stopped: boolean): void {
+    const status = this.paused ? 'paused' : stopped ? 'stopped' : `${Math.round(speedKmh)} km/h`;
     const label = this.q('.ride-status');
     if (label.textContent !== status) label.textContent = status;
   }
@@ -174,7 +209,32 @@ export class Hud {
     this.map.dispose();
     window.clearTimeout(this.idleTimer);
     window.clearTimeout(this.toastTimer);
+    window.clearTimeout(this.shareTimer);
+    window.clearTimeout(this.screenshotTimer);
+    this.root.inert = false;
+    this.root.removeAttribute('aria-hidden');
+    this.root.classList.remove('hud-hidden');
     this.root.innerHTML = '';
+  }
+
+  toggleHudHidden(force?: boolean): boolean {
+    const next = force ?? !this.hudHidden;
+    if (next === this.hudHidden) return this.hudHidden;
+    this.hudHidden = next;
+    if (next) {
+      if (document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement)) {
+        document.activeElement.blur();
+      }
+      this.root.classList.add('hud-hidden');
+      this.root.inert = true;
+      this.root.setAttribute('aria-hidden', 'true');
+    } else {
+      this.root.inert = false;
+      this.root.removeAttribute('aria-hidden');
+      this.root.classList.remove('hud-hidden');
+      this.wake();
+    }
+    return this.hudHidden;
   }
 
   private q<T extends HTMLElement = HTMLElement>(selector: string): T {
@@ -184,13 +244,18 @@ export class Hud {
   }
 
   private wake = (): void => {
-    this.root.classList.remove('idle');
     document.body.classList.remove('idle');
+    if (!this.hudHidden) this.root.classList.remove('idle');
     window.clearTimeout(this.idleTimer);
     this.idleTimer = window.setTimeout(this.sleep, IDLE_MS);
   };
 
   private sleep = (): void => {
+    if (this.paused) return;
+    if (this.hudHidden) {
+      document.body.classList.add('idle');
+      return;
+    }
     const hovered = this.root.querySelector('.panel:hover') !== null;
     const keyboard = this.root.querySelector(':focus-visible') !== null;
     if (this.labOpen || this.map.visible || hovered || keyboard) {
@@ -215,27 +280,32 @@ export class Hud {
         if (!button) return;
         const mood = button.dataset.mood as MoodId | undefined;
         if (mood && mood in MOODS) this.chooseMood(mood);
-        if (button.dataset.fps) this.actions.setTargetFps(Number(button.dataset.fps));
+        if (button.dataset.fps) {
+          this.actions.setTargetFps(Number(button.dataset.fps));
+          this.actions.saveLab();
+        }
         switch (button.dataset.action) {
-          case 'lugar':
-            this.actions.lugar();
+          case 'pause':
+            this.actions.togglePause();
             break;
           case 'music':
             this.sound.toggleMusic();
             this.syncAudio();
+            this.actions.saveLab();
             break;
           case 'ambience':
             this.sound.toggleAmbience();
             this.syncAudio();
+            this.actions.saveLab();
             break;
           case 'load':
             this.q<HTMLInputElement>('input[type="file"]').click();
             break;
           case 'analog':
             this.analog = !this.analog;
-            button.setAttribute('aria-pressed', String(this.analog));
-            this.q('.datestamp').classList.toggle('hidden', !this.analog);
             this.actions.setAnalog(this.analog);
+            this.syncAnalog();
+            this.actions.saveLab();
             break;
           case 'lab':
             this.toggleLab();
@@ -252,13 +322,24 @@ export class Hud {
           case 'next':
             this.step(1);
             break;
+          case 'share':
+            void this.shareSettings();
+            break;
+          case 'screenshot':
+            void this.copyScreenshot();
+            break;
           case 'reset':
             this.atmosphere.reset();
             this.actions.setPainterly(PAINT_DEFAULTS);
+            this.actions.resetCadence();
+            this.sound.resetVolumes();
             this.actions.setTraffic(1);
             this.actions.setCrowd(1);
+            this.actions.setAnalog(true);
+            this.syncAnalog();
             this.syncSliders();
             this.syncTrafficCrowd();
+            this.actions.clearLab();
             break;
         }
         if (event.detail > 0) button.blur();
@@ -271,25 +352,44 @@ export class Hud {
       (event) => {
         const input = event.target as HTMLInputElement;
         const key = input.dataset.key as keyof LabSettings | undefined;
+        let persisted = false;
         if (key) {
           this.atmosphere.set(key, Number(input.value));
+          this.actions.invalidateExterior();
           this.syncOutput(input);
+          persisted = true;
         }
-        if (input.dataset.paint) this.actions.setPainterly({ [input.dataset.paint]: Number(input.value) });
+        if (input.dataset.paint) {
+          this.actions.setPainterly({ [input.dataset.paint]: Number(input.value) });
+          this.actions.invalidateExterior();
+          persisted = true;
+        }
+        if (input.dataset.cadence === 'cabin') {
+          this.actions.setCabinFps(Number(input.value));
+          persisted = true;
+        }
+        if (input.dataset.cadence === 'exterior') {
+          this.actions.setExteriorFps(Number(input.value));
+          persisted = true;
+        }
         if (input.dataset.life === 'traffic') {
           this.actions.setTraffic(Number(input.value));
           this.syncOutput(input);
+          persisted = true;
         }
         if (input.dataset.life === 'crowd') {
           this.actions.setCrowd(Number(input.value));
           this.syncOutput(input);
+          persisted = true;
         }
         const volume = input.dataset.volume;
         if (volume === 'master' || volume === 'ambience') {
           this.sound.settings[volume] = Number(input.value);
           this.sound.applySettings();
           this.syncOutput(input);
+          persisted = true;
         }
+        if (persisted) this.actions.saveLab();
       },
       { signal },
     );
@@ -318,33 +418,31 @@ export class Hud {
       'keydown',
       (event) => {
         if (event.metaKey || event.ctrlKey || event.altKey) return;
-        if (event.target instanceof HTMLSelectElement) return;
-        if (event.target instanceof HTMLInputElement && event.target.type !== 'range') {
-          if (event.code === 'Escape' && this.map.visible) this.toggleMap(false);
+        if (event.code === 'Escape') {
+          if (!event.repeat) this.toggleHudHidden();
           return;
         }
-        const onButton = event.target instanceof HTMLButtonElement;
+        if (event.target instanceof HTMLSelectElement) return;
+        if (event.target instanceof HTMLInputElement && event.target.type !== 'range') return;
+        if (event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
         switch (event.code) {
           case 'Space':
-            if (onButton || this.map.visible) return;
+            if (this.map.visible && !this.hudHidden) return;
+            if (!this.hudHidden && event.target instanceof HTMLButtonElement && event.target.dataset.action !== 'pause' && event.target.matches(':focus-visible')) return;
             event.preventDefault();
-            if (!event.repeat) this.actions.lugar();
+            if (!event.repeat) this.actions.togglePause();
             break;
           case 'KeyL':
-            this.toggleLab();
+            if (!this.hudHidden) this.toggleLab();
             break;
           case 'KeyM':
-            this.toggleMap();
+            if (!this.hudHidden) this.toggleMap();
             break;
           case 'KeyP':
-            if (!event.repeat) this.togglePerf();
+            if (!this.hudHidden && !event.repeat) this.togglePerf();
             break;
           case 'KeyR':
             this.actions.recenter();
-            break;
-          case 'Escape':
-            if (this.map.visible) this.toggleMap(false);
-            else if (this.labOpen) this.toggleLab();
             break;
           case 'Digit1':
             this.chooseMood('golden');
@@ -410,6 +508,7 @@ export class Hud {
     this.actions.setMood(mood);
     this.syncMood();
     this.syncSliders();
+    this.actions.saveLab();
   }
 
   private toggleLab(): void {
@@ -424,6 +523,72 @@ export class Hud {
 
   private togglePerf(): void {
     this.q('[data-action="perf"]').setAttribute('aria-pressed', String(this.perf.toggle()));
+  }
+
+  private async shareSettings(): Promise<void> {
+    const button = this.q<HTMLButtonElement>('[data-action="share"]');
+    const url = this.actions.shareUrl();
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) copied = fallbackCopyText(url);
+    window.clearTimeout(this.shareTimer);
+    button.classList.remove('copied', 'failed');
+    if (copied) {
+      button.textContent = 'Link copied';
+      button.classList.add('copied');
+    } else {
+      button.textContent = 'Copy blocked';
+      button.classList.add('failed');
+      this.toast('Clipboard permission blocked');
+    }
+    this.shareTimer = window.setTimeout(() => {
+      button.textContent = 'Share';
+      button.classList.remove('copied', 'failed');
+    }, 2000);
+  }
+
+  private async copyScreenshot(): Promise<void> {
+    if (this.capturingScreenshot) return;
+    this.capturingScreenshot = true;
+    const button = this.q<HTMLButtonElement>('[data-action="screenshot"]');
+    const label = this.q('.screenshot-label');
+    try {
+      if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+        throw new Error('Clipboard image API unavailable');
+      }
+      const blob = await this.actions.captureScreenshot();
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      this.showScreenshotFeedback(button, label, 'copied', 'Copied');
+    } catch (error) {
+      const denied = error instanceof DOMException && error.name === 'NotAllowedError';
+      this.showScreenshotFeedback(button, label, 'failed', denied ? 'Blocked' : 'Failed');
+      this.toast(denied ? 'Clipboard permission blocked' : 'Could not copy screenshot');
+    } finally {
+      this.capturingScreenshot = false;
+    }
+  }
+
+  private showScreenshotFeedback(
+    button: HTMLButtonElement,
+    label: HTMLElement,
+    state: 'copied' | 'failed',
+    text: string,
+  ): void {
+    window.clearTimeout(this.screenshotTimer);
+    button.classList.remove('copied', 'failed');
+    button.classList.add(state);
+    label.textContent = text;
+    this.screenshotTimer = window.setTimeout(() => {
+      button.classList.remove('copied', 'failed');
+      label.textContent = '';
+    }, 1900);
   }
 
   private step(by: number): void {
@@ -465,11 +630,35 @@ export class Hud {
     output.textContent = `${Number(input.step) >= 0.5 ? Math.round(value) : value.toFixed(2)}${unit}`;
   }
 
+  private syncAnalog(): void {
+    this.analog = this.actions.analog();
+    this.q('[data-action="analog"]').setAttribute('aria-pressed', String(this.analog));
+    this.q('.datestamp').classList.toggle('hidden', !this.analog);
+  }
+
   private syncAudio(): void {
     const { musicOn, ambienceOn } = this.sound.settings;
     this.q('[data-action="music"]').setAttribute('aria-pressed', String(musicOn));
     this.q('[data-action="ambience"]').setAttribute('aria-pressed', String(ambienceOn));
-    this.q('.sound-pill').classList.toggle('hidden', this.sound.running);
+    this.q('.sound-pill').classList.toggle('hidden', this.paused || this.sound.running);
+  }
+}
+
+function fallbackCopyText(text: string): boolean {
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-9999px';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  } catch {
+    return false;
   }
 }
 
@@ -516,7 +705,16 @@ function template(route: ActiveRoute): string {
       <button type="button" data-action="lab" aria-pressed="false" title="Atmosphere Lab (L)">Lab <kbd>L</kbd></button>
     </div>
 
-    <nav class="panel corner bottom-left group" aria-label="Mood">${moods}</nav>
+    <div class="corner bottom-left">
+      <nav class="panel group" aria-label="Mood">${moods}</nav>
+      <button type="button" class="panel screenshot-btn" data-action="screenshot" title="Copy screenshot to clipboard" aria-label="Copy screenshot to clipboard">
+        <svg class="icon-camera" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.75 7.5A1.75 1.75 0 0 1 4.5 5.75h1.85l1.05-1.58A1.2 1.2 0 0 1 8.4 3.65h3.2a1.2 1.2 0 0 1 1 .52l1.05 1.58h1.85a1.75 1.75 0 0 1 1.75 1.75v6.75A1.75 1.75 0 0 1 15.5 16h-11a1.75 1.75 0 0 1-1.75-1.75V7.5Z" />
+          <circle cx="10" cy="10.75" r="2.75" />
+        </svg>
+        <span class="screenshot-label" aria-live="polite"></span>
+      </button>
+    </div>
 
     <div class="corner bottom-right">
       <div class="panel group" aria-label="Sound">
@@ -525,7 +723,7 @@ function template(route: ActiveRoute): string {
         <button type="button" data-action="load" title="Or drop audio files anywhere">Load track</button>
         <input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a" multiple hidden>
       </div>
-      <button type="button" class="panel lugar" data-action="lugar" aria-pressed="false" title="Ask the driver to stop (Space)">Lugar! <kbd>Space</kbd></button>
+      <button type="button" class="panel pause" data-action="pause" aria-keyshortcuts="Space" title="Pause ride (Space)"><span>Pause</span> <kbd aria-hidden="true">Space</kbd></button>
     </div>
 
     <aside class="panel lab" aria-label="Atmosphere Lab" inert>
@@ -543,22 +741,36 @@ function template(route: ActiveRoute): string {
       <h3>Street &amp; Cabin</h3>
       ${slider('Traffic Density', 'data-life="traffic" min="0" max="2" step="0.05"')}
       ${slider('Passenger Flow', 'data-life="crowd" min="0" max="2" step="0.05"')}
-      <h3>Frame rate</h3>
+      <h3>Cadence</h3>
       <div class="route-row" role="group" aria-label="Frame rate cap">
         ${FPS_CHOICES.map((fps) => `<button type="button" data-fps="${fps}" aria-pressed="false">${fps} fps</button>`).join('')}
       </div>
+      ${slider('Cabin FPS', 'data-cadence="cabin" min="6" max="60" step="1" data-unit=" fps"')}
+      ${slider('Exterior FPS', 'data-cadence="exterior" min="4" max="60" step="1" data-unit=" fps"')}
       <h3>Atmosphere</h3>
       ${sliders}
       <h3>Paint</h3>
       ${slider('Painterly', 'data-paint="strength" min="0" max="1" step="0.01"')}
       ${slider('Brush', 'data-paint="brush" min="0" max="1" step="0.01"')}
       ${slider('Impasto', 'data-paint="impasto" min="0" max="1" step="0.01"')}
+      <h3>Exterior</h3>
+      ${slider('Exterior Brushwork', 'data-paint="exteriorBrush" min="0" max="1" step="0.01"')}
+      ${slider('Distance Abstraction', 'data-paint="distanceAbstraction" min="0" max="1" step="0.01"')}
+      ${slider('Pigment Grouping', 'data-paint="pigmentGrouping" min="0" max="1" step="0.01"')}
+      ${slider('Abstraction Start', 'data-paint="abstractionStart" min="4" max="45" step="1" data-unit=" m"')}
+      ${slider('Full Abstraction', 'data-paint="abstractionFar" min="15" max="90" step="1" data-unit=" m"')}
+      ${slider('Atmospheric Perspective', 'data-paint="perspective" min="0" max="1" step="0.01"')}
+      ${slider('Silhouette Preservation', 'data-paint="silhouette" min="0" max="1" step="0.01"')}
+      ${slider('Edge Softness', 'data-paint="edgeSoftness" min="0" max="1" step="0.01"')}
       <h3>Mix</h3>
       ${slider('Master Volume', 'data-volume="master" min="0" max="1" step="0.01"')}
       ${slider('Ambience Volume', 'data-volume="ambience" min="0" max="1" step="0.01"')}
-      <button type="button" class="reset" data-action="reset">Reset</button>
+      <div class="lab-actions">
+        <button type="button" class="lab-action" data-action="share" title="Copy shareable link with current settings">Share</button>
+        <button type="button" class="lab-action reset" data-action="reset">Reset</button>
+      </div>
       <button type="button" class="perf-toggle" data-action="perf" aria-pressed="false" title="Performance counters (P)">Perf <kbd>P</kbd></button>
-      <p class="hint">Drag to look · double-click or R to re-centre · 1 2 3 moods · M routes · P perf</p>
+      <p class="hint">Drag to look · double-click or R to re-centre · 1 2 3 moods · M routes · P perf · Esc hide HUD</p>
       <p class="hint">${route.attribution}</p>
     </aside>
 

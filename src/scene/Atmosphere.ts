@@ -192,11 +192,27 @@ export class Atmosphere {
     this.apply(0, 0);
   }
 
-  setMood(mood: MoodId): void {
+  get sunLight(): THREE.DirectionalLight {
+    return this.sun;
+  }
+
+  get skyMesh(): THREE.Mesh {
+    return this.sky;
+  }
+
+  get dustPoints(): THREE.Points {
+    return this.dust;
+  }
+
+  setMood(mood: MoodId, immediate = false): void {
     this.mood = mood;
     const preset = clonePreset(MOODS[mood]);
     preset.sunAzimuth = this.bearing(preset.sunAzimuth);
     Object.assign(this.target, preset);
+    if (immediate) {
+      Object.assign(this.config, clonePreset(preset));
+      this.apply(0, 0);
+    }
   }
 
   private bearing(relative: number): number {
@@ -229,8 +245,9 @@ export class Atmosphere {
     this.sunDir.set(Math.cos(elevation) * Math.sin(relative), Math.sin(elevation), -Math.cos(elevation) * Math.cos(relative));
   }
 
-  update(dt: number, elapsed: number, occlusion: number, speed: number, inertia: THREE.Vector2): void {
-    const blend = 1 - Math.exp(-dt * 1.9);
+  update(dt: number, elapsed: number, occlusion: number, speed: number, inertia: THREE.Vector2, settingsDt = dt): void {
+    // Mood and Lab changes remain live while the weather animation clock is frozen.
+    const blend = 1 - Math.exp(-settingsDt * 1.9);
     const live = this.config as unknown as Record<string, number | THREE.Color>;
     const goal = this.target as unknown as Record<string, number | THREE.Color>;
     for (const key in goal) {
@@ -244,7 +261,7 @@ export class Atmosphere {
       else live[key] = (from as number) + (to - (from as number)) * blend;
     }
 
-    this.sunVisibility = damp(this.sunVisibility, 1 - occlusion, 9, dt);
+    this.sunVisibility = damp(this.sunVisibility, 1 - occlusion, 9, settingsDt);
     this.apply(elapsed, speed);
 
     const drift = this.dust.material.uniforms.uDrift!.value as THREE.Vector2;

@@ -100,6 +100,12 @@ export interface Pose {
   swingX: number;
   swingZ: number;
   phoneOut: boolean;
+  /** Subtle phone tilt from thumb scrolling / texting, radians. */
+  phoneScroll: number;
+  /** 0..1: pulls carried bag closer to body while yielding in a tight aisle. */
+  bagTuck: number;
+  /** True when the conductor is presenting/holding a peso bill in hand_R. */
+  holdingBill: boolean;
 }
 
 export function createPose(): Pose {
@@ -121,6 +127,9 @@ export function createPose(): Pose {
     swingX: 0,
     swingZ: 0,
     phoneOut: false,
+    phoneScroll: 0,
+    bagTuck: 0,
+    holdingBill: false,
   };
 }
 
@@ -165,6 +174,7 @@ const SLING_WORN = euler(0, 12, -12);
 
 /** Hand poses that wrap the fingers round what is held. */
 const PHONE_HAND = handTo(new THREE.Vector3(1, 0.35, 0.5), new THREE.Vector3(0, 0, -1).applyQuaternion(PHONE_READING));
+const BILL_HAND = handTo(new THREE.Vector3(0.15, 0.12, 1), new THREE.Vector3(0, 1, 0));
 const UMBRELLA_LAP_HAND = handTo(new THREE.Vector3(0, -0.15, 1), new THREE.Vector3(0, -1, 0));
 const UMBRELLA_DOWN_HAND = handTo(new THREE.Vector3(0, -0.3, 0.95), new THREE.Vector3(1, 0, 0));
 /** Prop transforms in the hand's bind axes: centred in the palm, barely sunk into it. */
@@ -183,6 +193,19 @@ export const BUILD_BELLY = [0, 0, 0.02, 0.035, 0];
 export const BUILD_SPREAD = [-0.01, 0, 0.024, 0.034, 0];
 /** Builds wide enough that two of them should not share neighbouring seats. */
 export const BUILD_BROAD = [false, false, true, true, false];
+/** Unscaled half-width across shoulders/upper arms per build (metres). */
+export const BUILD_SHOULDER_HALF = [0.215, 0.235, 0.265, 0.28, 0.23] as const;
+
+/** Effective seated shoulder half-width in metres for personal-space solving. */
+export function shoulderHalfWidth(outfit: Outfit): number {
+  return (BUILD_SHOULDER_HALF[outfit.build] ?? 0.235) * outfit.scale;
+}
+
+/** Effective seated knee half-width in metres (accounts for knee spread). */
+export function kneeHalfWidth(outfit: Outfit, spreadOverride?: number): number {
+  const spread = spreadOverride ?? outfit.kneeSpread;
+  return (0.145 + Math.sin(spread) * 0.32 + (BUILD_SPREAD[outfit.build] ?? 0) * 0.45) * outfit.scale;
+}
 
 const scratchEuler = new THREE.Euler();
 const spineE = new THREE.Quaternion();
@@ -250,6 +273,84 @@ export class Figure {
   private readonly props: Record<Prop, Mount>;
   private readonly mounts: Mount[];
   private readonly palette: Palette;
+  private uniformGeometry?: THREE.BufferGeometry;
+
+  /** The conductor has a dedicated slot. Never recolour shared commuter meshes. */
+  dressConductor(topHex = '#ece8de'): void {
+    this.uniformGeometry?.dispose();
+    const geometry = this.rig.mesh.geometry.clone();
+    this.uniformGeometry = this.rig.mesh.geometry = geometry;
+    const uv = geometry.getAttribute('uv');
+    const pos = geometry.getAttribute('position');
+    const color = geometry.getAttribute('color');
+    const top = new THREE.Color(topHex);
+    const yellow = new THREE.Color('#f3c641');
+    const trim = new THREE.Color('#222127');
+    for (let i = 0; i < pos.count; i++) {
+      if (Math.floor(uv.getX(i) * 5) !== 1) continue;
+      const y = pos.getY(i);
+      const x = Math.abs(pos.getX(i));
+      const band = x > 0.2 ? (y < 1.16 ? trim : top) : y < 1.055 ? yellow : y > 1.38 ? trim : top;
+      // Move every shirt vertex to accent slot (0.9 = white texel) so no triangle interpolates
+      // across trouser (0.5) or hair (0.7) palette slots. Preserve baked seam shading on top.
+      uv.setX(i, 0.9);
+      if (band === top) {
+        color.setXYZ(i, color.getX(i) * top.r, color.getY(i) * top.g, color.getZ(i) * top.b);
+      } else {
+        color.setXYZ(i, band.r, band.g, band.b);
+      }
+    }
+    uv.needsUpdate = true;
+    color.needsUpdate = true;
+  }
+
+  /** Mounts a model-space accessory onto a bone (cancels bind roll; subtracts bind position). */
+  mountAccessory(object: THREE.Object3D, bone: BoneName): THREE.Group {
+    const socket = new THREE.Group();
+    socket.quaternion.copy(this.rig.template.bind[bone].quaternion).invert();
+    socket.position.set(0, 0, 0);
+    this.rig.bones[bone].add(socket);
+    socket.add(object);
+    object.position.sub(this.rig.template.bind[bone].position);
+    return socket;
+  }
+
+  /** Mounts an accessory in bind-aligned local bone coordinates (e.g. palm props on hand_R). */
+  mountLocalAccessory(object: THREE.Object3D, bone: BoneName): THREE.Group {
+    const socket = new THREE.Group();
+    socket.quaternion.copy(this.rig.template.bind[bone].quaternion).invert();
+    socket.position.set(0, 0, 0);
+    this.rig.bones[bone].add(socket);
+    socket.add(object);
+    return socket;
+  }
+
+  /** Attaches a shared emissive phone screen overlay + soft warm night-glow halo to the phone prop. */
+  attachPhoneScreen(
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    glowGeometry?: THREE.BufferGeometry,
+    glowMaterial?: THREE.Material,
+  ): void {
+    const screen = new THREE.Mesh(geometry, material);
+    screen.position.set(0, 0, -0.0056);
+    screen.rotation.y = Math.PI;
+    screen.userData.semanticClass = 'prop';
+    screen.castShadow = false;
+    screen.receiveShadow = false;
+    this.props.phone.mesh.add(screen);
+
+    if (glowGeometry && glowMaterial) {
+      const glow = new THREE.Mesh(glowGeometry, glowMaterial);
+      glow.position.set(0, 0.01, -0.045);
+      glow.rotation.y = Math.PI;
+      glow.renderOrder = 7;
+      glow.userData.semanticClass = 'skip';
+      glow.castShadow = false;
+      glow.receiveShadow = false;
+      this.props.phone.mesh.add(glow);
+    }
+  }
 
   constructor(private readonly assets: AssetLibrary, outfit: Outfit) {
     this.palette = assets.createPalette();
@@ -370,7 +471,10 @@ export class Figure {
     this.solveArm(pose, 'upperArm_L', 'forearm_L', 'hand_L', 0, 1);
     if (outfit.bag === 'tote' && pose.sit <= 0.5) this.hangTote();
     this.solveArm(pose, 'upperArm_R', 'forearm_R', 'hand_R', 1, -1);
-    if (outfit.phone) this.props.phone.socket.visible = pose.phoneOut;
+    if (outfit.phone) {
+      this.props.phone.socket.visible = pose.phoneOut;
+      this.props.phone.hang.rotation.set(pose.phoneScroll, 0, pose.phoneScroll * 0.5);
+    }
     let grip: THREE.Quaternion | null = null;
     if (outfit.umbrella) {
       const seated = pose.sit > 0.5;
@@ -378,6 +482,8 @@ export class Figure {
       this.props.umbrella.mesh.quaternion.copy(seated ? UMBRELLA_LAP_IN_HAND : UMBRELLA_DOWN_IN_HAND);
     } else if (outfit.phone && pose.phoneOut) {
       grip = PHONE_HAND;
+    } else if (pose.holdingBill) {
+      grip = BILL_HAND;
     }
     // `limbD` is now the right forearm's delta; otherwise the hand simply follows it.
     if (grip) endE.copy(limbD).invert().multiply(grip);
@@ -388,14 +494,20 @@ export class Figure {
     this.solveLeg(pose, 'thigh_R', 'shin_R', 'foot_R', 1, -1);
 
     // Hanging things: the badge can only swing away from the chest.
+    const tuck = clamp(pose.bagTuck, 0, 1);
     this.props.bpo_lanyard.hang.rotation.set(clamp(pose.swingX, -0.14, 0), 0, clamp(pose.swingZ, -0.12, 0.12));
+    this.props.sling_bag.hang.position.set(-tuck * 0.035, 0, -tuck * 0.03);
     this.props.sling_bag.hang.rotation.set(clamp(pose.swingX * 0.3, -0.04, 0.04), 0, clamp(pose.swingZ * 0.4, -0.06, 0.06));
     const tote = pose.sit > 0.5 ? 0.15 : 1;
+    if (outfit.bag === 'tote' && pose.sit <= 0.5) {
+      this.props.tote_bag.hang.position.set(0.05 - tuck * 0.045, -0.08 + tuck * 0.03, 0.02 + tuck * 0.03);
+    }
     this.props.tote_bag.hang.rotation.set(clamp(pose.swingX, -0.2, 0.2) * tote, 0, clamp(pose.swingZ, -0.2, 0.2) * tote);
   }
 
   /** Frees this slot's bone textures. Geometry is shared; the library owns the palettes. */
   dispose(): void {
+    this.uniformGeometry?.dispose();
     for (const rig of this.rigs) rig.mesh.skeleton.dispose();
     this.root.clear();
     this.root.removeFromParent();

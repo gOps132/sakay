@@ -14,7 +14,6 @@ export interface JeepEvents {
   bump: (strength: number) => void;
   doorOpen: () => void;
   doorClose: () => void;
-  lugar: () => void;
   stateChange: (state: RideState) => void;
   /** The jeep was moved to another part of the route. */
   warp: () => void;
@@ -53,7 +52,6 @@ export class JeepPhysics {
   /** World pose on the route at `s`. */
   readonly pose: RoutePose = createRoutePose();
   doorOpen = 0;
-  lugarRequested = false;
   /** Set by the passenger system while someone is in the doorway. */
   holdDoor = false;
 
@@ -77,7 +75,6 @@ export class JeepPhysics {
     bump: [],
     doorOpen: [],
     doorClose: [],
-    lugar: [],
     stateChange: [],
     warp: [],
   };
@@ -130,12 +127,10 @@ export class JeepPhysics {
     this.listeners[event].push(listener);
   }
 
-  /** "Lugar!" — ask the driver to pull over. */
+  /** Schedule a passenger stop through the normal braking and door sequence. */
   requestStop(): boolean {
-    if (this.state === 'STOPPED_DOOR_OPEN' || this.lugarRequested) return false;
-    this.lugarRequested = true;
-    this.listeners.lugar.forEach((l) => l());
-    if (this.state !== 'SLOWING_FOR_STOP') this.setState('SLOWING_FOR_STOP');
+    if (this.state === 'STOPPED_DOOR_OPEN' || this.state === 'SLOWING_FOR_STOP') return false;
+    this.setState('SLOWING_FOR_STOP');
     return true;
   }
 
@@ -153,7 +148,6 @@ export class JeepPhysics {
     this.doorSpring.reset();
     this.doorOpen = 0;
     this.doorTarget = 0;
-    this.lugarRequested = false;
     this.rearAxle = null;
     this.nextStopIn = randRange(22, 38);
     this.setState('CRUISING');
@@ -230,7 +224,6 @@ export class JeepPhysics {
           this.listeners.doorClose.forEach((l) => l());
         }
         if (this.doorTarget === 0 && this.doorOpen < 0.04) {
-          this.lugarRequested = false;
           this.nextStopIn = randRange(22, 38);
           this.setState('ACCELERATING');
         }
