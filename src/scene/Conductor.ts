@@ -175,6 +175,7 @@ export class Conductor {
     this.stateTimer = 0;
     this.idleCooldown = 1.4;
     this.brace = 0;
+    this.pose.spineTwist = 0;
     this.skippedTargetId = 0;
     this.skippedCooldown = 0;
     this.fixtureGrab.active = false;
@@ -192,6 +193,7 @@ export class Conductor {
   }
 
   jolt(strength: number): void {
+    this.footRig.jolt(strength);
     this.head.impulse((this.rng() - 0.5) * 0.4 * strength, (0.35 + this.rng() * 0.45) * strength);
     this.lean.impulse((this.rng() - 0.5) * 0.16 * strength, (0.04 + this.rng() * 0.08) * strength);
     this.swing.impulse(-0.3 * strength, (this.rng() - 0.5) * 0.8 * strength);
@@ -279,9 +281,8 @@ export class Conductor {
 
     switch (this._state) {
       case 'yielding': {
-        if (!this.steerToward(YIELD_X, YIELD_Z, WALK_SPEED)) {
-          this.agent.baseYaw = YIELD_YAW;
-        }
+        this.steerToward(YIELD_X, YIELD_Z, WALK_SPEED);
+        this.agent.baseYaw = YIELD_YAW;
         break;
       }
 
@@ -451,7 +452,7 @@ export class Conductor {
     const s = Math.min(speed, dist * 4.5);
     this.agent.desiredVx = (dx / dist) * s;
     this.agent.desiredVz = (dz / dist) * s;
-    this.agent.baseYaw = Math.atan2(dx, dz);
+    if (s >= 0.15) this.agent.baseYaw = Math.atan2(dx, dz);
     return true;
   }
 
@@ -518,11 +519,10 @@ export class Conductor {
 
     const leanX = this.lean.x.value;
     const leanZ = this.lean.y.value;
-    const braceDip = this.brace * 0.026;
+    const braceDip = this.footRig.dip;
 
     // Layer 3: Grounded Foot-Planting & Micro-Sidestep Leg IK.
-    const stanceW = 0.105 + this.brace * 0.022;
-    this.footRig.update(dt, agent.x, agent.z, this.yaw, agent.vx, agent.vz, 1.0, stanceW, pose.feet);
+    this.footRig.pose(agent, 1, pose.feet);
 
     // Subtle grounded hip weight-shift when stopped/waiting in a jam with both feet planted.
     const idleShift = !walking && this.footRig.bothPlanted ? Math.sin(t * 0.95) * 0.012 : 0;
@@ -636,7 +636,7 @@ export class Conductor {
     pose.headPitch += (headPitch - pose.headPitch) * ease;
     pose.headYaw += (headYaw - pose.headYaw) * ease;
     pose.headRoll += (headRoll - pose.headRoll) * ease;
-    pose.spineTwist += (twist - pose.spineTwist) * ease;
+    pose.spineTwist += (twist - pose.spineTwist) * (1 - Math.exp(-5 * dt));
 
     pose.spinePitch = spinePitch + leanZ;
     pose.spineRoll = -leanX + spineRollExtra;

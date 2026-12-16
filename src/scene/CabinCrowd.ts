@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { clamp, smoothstep } from '../engine/Spring';
+import { Spring, clamp, smoothstep } from '../engine/Spring';
+import type { JeepPhysics } from '../engine/JeepPhysics';
 import type { Strap } from './JeepInterior';
 import { CABIN } from './layout';
 
@@ -42,6 +43,8 @@ export interface CrowdAgent {
   desiredVz: number;
   /** Facing angle in Three.js rotation.y (+Z = 0, +X = +PI/2). */
   yaw: number;
+  yawVelocity: number;
+  yieldDwell: number;
   /** Target yaw before sideways yielding overrides it. */
   baseYaw: number;
   /** Oriented torso half-width across shoulders (local X, metres). */
@@ -107,6 +110,8 @@ export function createCrowdAgent(id: number, role: CrowdRole, rx: number, rz: nu
     desiredVx: 0,
     desiredVz: 0,
     yaw: 0,
+    yawVelocity: 0,
+    yieldDwell: 0,
     baseYaw: 0,
     rx,
     rz,
@@ -151,6 +156,8 @@ export function resetCrowdAgent(agent: CrowdAgent, x: number, z: number, yaw: nu
   agent.vx = agent.vz = 0;
   agent.desiredVx = agent.desiredVz = 0;
   agent.yaw = agent.baseYaw = yaw;
+  agent.yawVelocity = agent.yieldDwell = 0;
+  agent.inDoorway = false;
   agent.yieldPartnerId = 0;
   agent.yieldSide = 0;
   agent.yieldYaw = 0;
@@ -166,10 +173,9 @@ export function resetCrowdAgent(agent: CrowdAgent, x: number, z: number, yaw: nu
 
 const PBD_ITERATIONS = 6;
 const PAIR_MARGIN = 0.028;
-const YIELD_ENTER_Z = 1.25;
-const YIELD_ENTER_X = 0.72;
-const YIELD_EXIT_Z = 0.62;
-const YIELD_EXIT_DIST = 1.38;
+const YIELD_ENTER = 0.72;
+const YIELD_EXIT = 1.05;
+const YIELD_DWELL = 0.45;
 const SQUEEZE_RADIUS = 0.62;
 const SOCIAL_GAZE_RADIUS = 0.85;
 
@@ -220,12 +226,15 @@ export class CabinCrowdSolver {
       a.x += a.desiredVx * moveScale * dt;
       a.z += a.desiredVz * moveScale * dt;
 
-      // Smoothly rotate toward the locked sideways yield orientation (±PI/2) when passing.
-      let targetYaw = a.baseYaw;
-      if (a.yieldAmount > 0.05 && a.yieldSide !== 0) {
-        targetYaw = lerpAngle(a.baseYaw, a.yieldYaw, smoothstep(0.05, 0.72, a.yieldAmount));
-      }
-      a.yaw = dampAngle(a.yaw, targetYaw, 5.5, dt);
+      // Only duty/navigation intent and the committed pass can steer the torso.
+      // Critical damping (k = omega², c = 2 omega), integrated at 120 Hz.
+      const error = angleDiff(a.yieldSide ? a.yieldYaw : a.baseYaw, a.yaw);
+      const omega = 7;
+      // Limit turn acceleration too: a reversal through zero in 0.5 s
+      // cannot sweep more than 10 * 0.25² / 2 radians on its shorter leg.
+      const accel = clamp(omega * omega * error - 2 * omega * a.yawVelocity, -10, 10);
+      a.yawVelocity = clamp(a.yawVelocity + accel * dt, -3.2, 3.2);
+      a.yaw = angleDiff(a.yaw + a.yawVelocity * dt, 0);
     }
 
     // 4. Hard PBD Non-Overlap Projection (6 iterations per 120 Hz step).
@@ -275,85 +284,44 @@ export class CabinCrowdSolver {
     const n = agents.length;
     const ease = 1 - Math.exp(-5.5 * dt);
 
-    // Release locks whose partner left or cleared with hysteresis margin.
-    for (let i = 0; i < n; i++) {
-      const a = agents[i]!;
-      if (a.yieldPartnerId === 0) continue;
-      const partner = findAgent(agents, a.yieldPartnerId);
-      if (!partner) {
+    // Sample all threats before applying any sidestep velocities. A queued
+    // passer can take over a lock without changing the pocket or facing.
+    for (const a of agents) {
+      const previousSide = a.yieldSide;
+      let nearest: CrowdAgent | null = null;
+      let distance = Infinity;
+      for (const b of agents) {
+        if (a === b || (a.inDoorway && a.x > 0.65) || (b.inDoorway && b.x > 0.65)) continue;
+        if (a.role === b.role && a.role !== 'konduktor' && a.role !== 'transition') continue;
+        const d = Math.hypot(a.x - b.x, a.z - b.z);
+        if (d >= distance) continue;
+        // Keep a stopped partner through a jam, but don't initiate a pass
+        // between two idle neighbours or from a strap's restoring pull.
+        if (a.yieldPartnerId !== b.id && b.yieldPartnerId !== a.id &&
+            (a.role === 'standing' || Math.hypot(a.desiredVx, a.desiredVz) < 0.15) &&
+            (b.role === 'standing' || Math.hypot(b.desiredVx, b.desiredVz) < 0.15)) continue;
+        nearest = b;
+        distance = d;
+      }
+      a.yieldDwell = Math.max(0, a.yieldDwell - dt);
+      if (nearest && distance < YIELD_ENTER) {
+        if (!a.yieldSide) {
+          a.yieldSide = nearest.yieldSide === 0 ? this.chooseCommittedSide(a, nearest, knees)
+            : nearest.yieldSide === 1 ? -1 : 1;
+          a.yieldYaw = nearestSidewaysYaw(a.yaw);
+        }
+        a.yieldPartnerId = nearest.id;
+        a.yieldDwell = YIELD_DWELL;
+      } else if (distance > YIELD_EXIT && a.yieldDwell === 0) {
         a.yieldPartnerId = 0;
         a.yieldSide = 0;
-        continue;
       }
-      const dz = a.z - partner.z;
-      const dx = a.x - partner.x;
-      const dist = Math.hypot(dx, dz);
-      const movingApart = dz * (a.desiredVz - partner.desiredVz) >= -0.05;
-      const enteredDoorExit = a.inDoorway && a.z < CABIN.doorBack + 0.25;
-      if (enteredDoorExit || dist > YIELD_EXIT_DIST || (Math.abs(dz) > YIELD_EXIT_Z && movingApart)) {
-        a.yieldPartnerId = 0;
-        a.yieldSide = 0;
-      }
+      if (previousSide && a.yieldSide && previousSide !== a.yieldSide) this.yieldFlipCount++;
     }
 
-    // Acquire committed locks for approaching aisle pairs.
     for (let i = 0; i < n; i++) {
       const a = agents[i]!;
-      if (a.inDoorway && a.x > 0.65) continue;
-      for (let j = i + 1; j < n; j++) {
-        const b = agents[j]!;
-        if (b.inDoorway && b.x > 0.65) continue;
-        const dz = b.z - a.z;
-        const dx = b.x - a.x;
-        if (Math.abs(dz) > YIELD_ENTER_Z || Math.abs(dx) > YIELD_ENTER_X) continue;
-        // Acquire committed locks only for aisle encounters (never deadlock same-direction doorway exiters).
-        if (a.inDoorway && a.z < CABIN.doorBack + 0.25) continue;
-        if (b.inDoorway && b.z < CABIN.doorBack + 0.25) continue;
-        if (a.role === b.role && (a.role === 'alighting' || a.role === 'boarding')) continue;
-        const aMoving = Math.hypot(a.desiredVx, a.desiredVz) > 0.08;
-        const bMoving = Math.hypot(b.desiredVx, b.desiredVz) > 0.08;
-        if (!aMoving && !bMoving) continue;
-
-        // If already locked to each other, keep the committed side untouched!
-        if (a.yieldPartnerId === b.id && b.yieldPartnerId === a.id) continue;
-
-        const prevSideA = a.yieldSide;
-        const prevSideB = b.yieldSide;
-        // If one is already locked to a side, respect its lock rather than flipping it.
-        if (a.yieldPartnerId === 0 && b.yieldPartnerId === 0) {
-          const sideA = this.chooseCommittedSide(a, b, knees);
-          a.yieldPartnerId = b.id;
-          a.yieldSide = sideA;
-          a.yieldYaw = nearestSidewaysYaw(a.yaw);
-          b.yieldPartnerId = a.id;
-          b.yieldSide = sideA === 1 ? -1 : 1;
-          b.yieldYaw = nearestSidewaysYaw(b.yaw);
-        } else if (a.yieldPartnerId === 0 && b.yieldSide !== 0) {
-          a.yieldPartnerId = b.id;
-          a.yieldSide = b.yieldSide === 1 ? -1 : 1;
-          a.yieldYaw = nearestSidewaysYaw(a.yaw);
-        } else if (b.yieldPartnerId === 0 && a.yieldSide !== 0) {
-          b.yieldPartnerId = a.id;
-          b.yieldSide = a.yieldSide === 1 ? -1 : 1;
-          b.yieldYaw = nearestSidewaysYaw(b.yaw);
-        }
-        if (prevSideA !== 0 && a.yieldSide !== prevSideA) this.yieldFlipCount++;
-        if (prevSideB !== 0 && b.yieldSide !== prevSideB) this.yieldFlipCount++;
-      }
-    }
-
-    // Smooth yieldAmount & apply gentle lateral bias toward the committed pocket.
-    for (let i = 0; i < n; i++) {
-      const a = agents[i]!;
-      let targetYield = 0;
-      if (a.yieldPartnerId !== 0) {
-        const partner = findAgent(agents, a.yieldPartnerId);
-        if (partner) {
-          const dz = Math.abs(a.z - partner.z);
-          targetYield = smoothstep(YIELD_ENTER_Z, 0.35, dz);
-        }
-      }
-      a.yieldAmount += (targetYield - a.yieldAmount) * ease;
+      a.yieldAmount += ((a.yieldSide ? 1 : 0) - a.yieldAmount) * ease;
 
       // Apply smooth lateral sidestep toward committed yield pocket only while walking along Z
       // or standing — never overwrite lateral doorway exit/entry or seat-step X velocities.
@@ -715,6 +683,20 @@ const gripScratch = new THREE.Vector3();
  * clean alternating parabolic micro-steps during sidesteps, pivots, and aisle walks.
  */
 export class FootPlantRig {
+  private readonly suspension = new Spring(3.8, 0.88);
+  private quietTime = 0;
+  private cooldown = 0;
+  private shock = 0;
+  private braced = false;
+  balanceSteps = 0;
+
+  get dip(): number {
+    return this.suspension.value;
+  }
+
+  jolt(strength: number): void {
+    this.shock = Math.max(this.shock, strength);
+  }
   private readonly plantedX: [number, number] = [0, 0];
   private readonly plantedZ: [number, number] = [0, 0];
   private readonly startX: [number, number] = [0, 0];
@@ -726,45 +708,54 @@ export class FootPlantRig {
   private readonly duration: [number, number] = [0.25, 0.25];
   private readonly height: [number, number] = [0.05, 0.05];
   private lastStepped: 0 | 1 = 1;
-  private initialized = false;
 
   /** Immediately plants both feet under `(px, pz, yaw)`. */
   snap(px: number, pz: number, yaw: number, stanceHalfWidth = 0.1): void {
+    this.suspension.reset();
+    this.quietTime = this.cooldown = this.shock = this.balanceSteps = 0;
+    this.braced = false;
+    this.lastStepped = 1;
     const c = Math.cos(yaw);
-    const s = Math.sin(yaw);
+    const stride = stagger(yaw);
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? 1 : -1;
       const lx = side * stanceHalfWidth;
-      const wx = px + lx * c;
-      const wz = pz - lx * s;
+      const wx = Math.abs(px) > 0.45 ? px + lx * c : clamp(px + lx * c, -0.29, 0.29);
+      const wz = pz + lx * stride;
       this.plantedX[i] = this.startX[i] = this.targetX[i] = wx;
       this.plantedZ[i] = this.startZ[i] = this.targetZ[i] = wz;
       this.footYaw[i] = yaw;
       this.phase[i] = 1;
     }
-    this.initialized = true;
   }
 
   /**
-   * Advances foot-planting logic and writes both model-space ankle positions into `feetOut`.
-   * Floor height is `y = 0.08` (model-space ankle above sole at `CABIN.floor = 0`).
+   * Advance after projection, on the same fixed clock as the hips.
    */
-  update(
+  step(
     dt: number,
-    px: number,
-    pz: number,
-    yaw: number,
-    vx: number,
-    vz: number,
+    agent: CrowdAgent,
+    physics: JeepPhysics,
     scale: number,
-    stanceHalfWidth: number,
-    feetOut: [THREE.Vector3, THREE.Vector3],
+    knees: readonly StaticKneeCollider[],
   ): void {
-    if (!this.initialized) this.snap(px, pz, yaw, stanceHalfWidth);
-
+    const { x: px, z: pz, yaw, vx, vz } = agent;
+    const stanceHalfWidth = 0.105 * scale;
     const speed = Math.hypot(vx, vz);
     const c = Math.cos(yaw);
-    const s = Math.sin(yaw);
+    const stride = stagger(yaw);
+    // JeepPhysics already converts to cabin pseudo-force: braking is -Z,
+    // a right turn loads -X. Brace along travel for a vertical jolt.
+    const shock = Math.max(this.shock, physics.bumpImpulse);
+    this.shock = 0;
+    const load = Math.hypot(physics.inertiaX, physics.inertiaZ);
+    const pushX = physics.inertiaX * 0.105;
+    const pushZ = (physics.inertiaZ - (load < 0.35 ? shock * 2 : 0)) * 0.125;
+    const push = Math.hypot(pushX, pushZ);
+    this.suspension.step(dt, Math.min(0.048, 0.04 * smoothstep(0.45, 2, load) + 0.085 * shock));
+    this.quietTime = load < 0.4 && shock < 0.12 ? this.quietTime + dt : 0;
+    this.cooldown = Math.max(0, this.cooldown - dt);
+    if (this.quietTime > 0.8) this.braced = false;
 
     // 1. Advance any active parabolic step.
     for (let i = 0; i < 2; i++) {
@@ -779,9 +770,18 @@ export class FootPlantRig {
     }
 
     // 2. Evaluate drift of planted feet against ideal hip-aligned ground anchors.
-    const stepThreshold = speed > 0.12 ? 0.16 * scale : 0.2 * scale;
+    if (!this.bothPlanted) return;
+    const stepThreshold = (speed > 0.12 ? 0.115 : this.braced ? 0.21 : 0.045) * scale;
     const yawThreshold = 0.48; // ~27.5 deg pivot triggers natural sidestep replant
-    const leadTime = clamp(speed * 0.15, 0, 0.14);
+    const leadTime = Math.min(0.15, 0.16 / Math.max(speed, 0.01));
+    // Project the support span onto the push axis, allowing 4 cm beyond the leading ankle.
+    const ux = pushX / Math.max(push, 1e-6);
+    const uz = pushZ / Math.max(push, 1e-6);
+    const left = (this.plantedX[0] - px) * ux + (this.plantedZ[0] - pz) * uz;
+    const right = (this.plantedX[1] - px) * ux + (this.plantedZ[1] - pz) * uz;
+    const catching = this.cooldown === 0 && push > 0.11 && push > Math.max(left, right) + 0.04;
+    const reach = clamp(push * 0.7, 0.1, 0.18);
+    let catchStep = false;
 
     let pickFoot: -1 | 0 | 1 = -1;
     let pickScore = 0;
@@ -789,36 +789,34 @@ export class FootPlantRig {
     let pickTargetZ = 0;
 
     for (let i = 0; i < 2; i++) {
-      if (this.phase[i]! < 1) continue; // already mid-step
       const other = i === 0 ? 1 : 0;
-      // Strict alternating rule: wait until other foot is planted (or nearly down during brisk walk).
-      if (this.phase[other]! < (speed > 0.45 ? 0.84 : 1)) continue;
 
       const side = i === 0 ? 1 : -1;
       const lx = side * stanceHalfWidth;
       const idealX = px + lx * c;
-      const idealZ = pz - lx * s;
+      const idealZ = pz + lx * stride;
       const drift = Math.hypot(idealX - this.plantedX[i]!, idealZ - this.plantedZ[i]!);
       const yawDrift = Math.abs(angleDiff(yaw, this.footYaw[i]!));
 
-      if (drift > stepThreshold || yawDrift > yawThreshold) {
-        const score = drift + yawDrift * 0.25 + (this.lastStepped === other ? 0.03 : 0);
-        if (score > pickScore) {
-          pickScore = score;
-          pickFoot = i as 0 | 1;
-          // Lead step slightly along velocity vector, clamped to anatomical stride.
-          let leadX = vx * leadTime;
-          let leadZ = vz * leadTime;
-          const leadLen = Math.hypot(leadX, leadZ);
-          const maxLead = 0.18 * scale;
-          if (leadLen > maxLead) {
-            leadX = (leadX / leadLen) * maxLead;
-            leadZ = (leadZ / leadLen) * maxLead;
-          }
-          pickTargetX = idealX + leadX;
-          pickTargetZ = idealZ + leadZ;
-        }
-      }
+      const x = this.plantedX[i]!;
+      const z = this.plantedZ[i]!;
+      const brace = catching && drift < 0.14 && (i === 0 ? left : right) >= -0.035 &&
+        Math.hypot(this.plantedX[other] - px, this.plantedZ[other] - pz) < 0.18;
+      if (!brace && drift < stepThreshold && yawDrift < yawThreshold) continue;
+      const tx = brace ? x + ux * reach : idealX + vx * leadTime;
+      const tz = brace ? z + uz * reach : idealZ + vz * leadTime;
+      const wz = clamp(tz, CABIN.front + 0.18, CABIN.rear - 0.2);
+      const wx = aisleX(tx, wz, yaw, agent.inDoorway, knees);
+      const travel = Math.hypot(wx - x, wz - z);
+      if (brace && ((wx - x) * ux + (wz - z) * uz < 0.099 || travel > 0.181)) continue;
+      if (travel < 0.03 && yawDrift < yawThreshold) continue;
+      const score = (brace ? 1 : 0) + drift + yawDrift * 0.2 + (this.lastStepped === other ? 0.05 : 0);
+      if (score <= pickScore) continue;
+      pickScore = score;
+      pickFoot = i as 0 | 1;
+      pickTargetX = wx;
+      pickTargetZ = wz;
+      catchStep = brace;
     }
 
     if (pickFoot !== -1) {
@@ -827,15 +825,23 @@ export class FootPlantRig {
       this.startZ[i] = this.plantedZ[i]!;
       this.targetX[i] = pickTargetX;
       this.targetZ[i] = pickTargetZ;
-      const dist = Math.hypot(pickTargetX - this.startX[i]!, pickTargetZ - this.startZ[i]!);
-      this.duration[i] = clamp(0.22 + dist * 0.22, 0.22, 0.31);
-      this.height[i] = clamp(0.038 + dist * 0.18, 0.04, 0.082);
+      if (catchStep) {
+        this.balanceSteps++;
+        this.braced = true;
+        this.cooldown = 0.55;
+      }
+      this.duration[i] = catchStep ? 0.23 : clamp(0.26 - speed * 0.085, 0.17, 0.26);
+      this.height[i] = catchStep ? 0.055 : 0.035 + Math.min(speed, 1) * 0.028;
       this.phase[i] = 0;
       this.lastStepped = i;
     }
+  }
 
-    // 3. Convert world ankle positions to model-space `pose.feet` with anatomical reach safety.
-    const maxLocalReach = 0.34;
+  /** Sample the fixed-step anchors without changing simulation state. */
+  pose(agent: CrowdAgent, scale: number, feetOut: [THREE.Vector3, THREE.Vector3]): void {
+    const { x: px, z: pz, yaw } = agent;
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
     for (let i = 0; i < 2; i++) {
       let wx: number;
       let wz: number;
@@ -849,28 +855,12 @@ export class FootPlantRig {
       } else {
         wx = this.plantedX[i]!;
         wz = this.plantedZ[i]!;
-        // Emergency leash if PBD pushed the torso far in a single frame.
-        const side = i === 0 ? 1 : -1;
-        const idealX = px + side * stanceHalfWidth * c;
-        const idealZ = pz - side * stanceHalfWidth * s;
-        const d = Math.hypot(wx - idealX, wz - idealZ);
-        if (d > 0.38 * scale) {
-          const pull = (0.38 * scale) / d;
-          this.plantedX[i] = wx = idealX + (wx - idealX) * pull;
-          this.plantedZ[i] = wz = idealZ + (wz - idealZ) * pull;
-        }
       }
 
       const dx = (wx - px) / scale;
       const dz = (wz - pz) / scale;
-      let lx = dx * c - dz * s;
-      let lz = dx * s + dz * c;
-      const horiz = Math.hypot(lx, lz);
-      if (horiz > maxLocalReach) {
-        const k = maxLocalReach / horiz;
-        lx *= k;
-        lz *= k;
-      }
+      const lx = dx * c - dz * s;
+      const lz = dx * s + dz * c;
       feetOut[i]!.set(lx, 0.08 + lift / scale, lz);
     }
   }
@@ -879,6 +869,26 @@ export class FootPlantRig {
   get bothPlanted(): boolean {
     return this.phase[0] >= 1 && this.phase[1] >= 1;
   }
+}
+
+// Add a fore/aft offset when facing along the aisle; sideways hips already stagger the feet.
+function stagger(yaw: number): number {
+  const s = Math.sin(yaw);
+  return -s - 0.62 * Math.cos(yaw) ** 4;
+}
+
+function aisleX(x: number, z: number, yaw: number, doorway: boolean, knees: readonly StaticKneeCollider[]): number {
+  if (doorway && z > CABIN.doorFront && z < CABIN.doorBack && x > 0) return x;
+  const toe = Math.sin(yaw) * 0.15;
+  let min = -0.31;
+  let max = 0.31;
+  for (const k of knees) {
+    if (Math.abs(k.z - z) > 0.36) continue;
+    const edge = Math.abs(k.x) - k.radius - 0.055 - Math.max(0, k.side * toe);
+    if (k.side > 0) max = Math.min(max, Math.max(0.08, edge));
+    else min = Math.max(min, -Math.max(0.08, edge));
+  }
+  return clamp(x, min, max);
 }
 
 // --- pure 2D capsule geometry helpers (zero heap allocations) ----------------
@@ -1004,27 +1014,12 @@ function closestPointsSegments2D(
   out.distSq = dx * dx + dz * dz;
 }
 
-function findAgent(agents: readonly CrowdAgent[], id: number): CrowdAgent | null {
-  for (let i = 0; i < agents.length; i++) {
-    if (agents[i]!.id === id) return agents[i]!;
-  }
-  return null;
-}
-
 function angleDiff(target: number, current: number): number {
   return Math.atan2(Math.sin(target - current), Math.cos(target - current));
-}
-
-function lerpAngle(a: number, b: number, t: number): number {
-  return a + angleDiff(b, a) * t;
 }
 
 function nearestSidewaysYaw(yaw: number): number {
   return Math.abs(angleDiff(Math.PI / 2, yaw)) <= Math.abs(angleDiff(-Math.PI / 2, yaw))
     ? Math.PI / 2
     : -Math.PI / 2;
-}
-
-function dampAngle(current: number, target: number, rate: number, dt: number): number {
-  return current + angleDiff(target, current) * (1 - Math.exp(-rate * dt));
 }
