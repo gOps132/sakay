@@ -8,9 +8,9 @@ from mathutils import Matrix, Vector
 
 root = Path("public/assets").resolve()
 out = Path("bakeoff/stage1_previews").resolve()
-shapes = "slim average stocky heavy student".split()
+shapes = "slim average stocky heavy student kid lola lolo businessman dress".split()
 shoes = "tsinelas slides clogs sneakers black_shoes".split()
-extras = "sling_bag bpo_lanyard phone tote_bag umbrella sunglasses".split()
+extras = "sling_bag bpo_lanyard phone tote_bag umbrella sunglasses backpack bayong cane briefcase".split()
 people = [root / "npc" / f"commuter_{s}.glb" for s in shapes]
 props = [root / "props" / f"footwear_{s}.glb" for s in shoes] + [
     root / "props" / f"prop_{s}.glb" for s in extras
@@ -131,10 +131,13 @@ def seated(mesh, rig):
     assert centers == {(0.1, 0.5), (0.3, 0.5), (0.5, 0.5), (0.7, 0.5), (0.9, 0.5)}
     bones = rig.pose.bones
 
+    scale = bones["pelvis"].head.z / 0.89
+    hip = 0.45 + scale * 0.1
+
     def pose(name, degrees):
         bone = bones[name]
         m = Matrix.Rotation(math.radians(degrees), 4, "X") @ bone.bone.matrix_local
-        m.translation = bone.head.copy() if name != "pelvis" else Vector((0, 0, 0.55))
+        m.translation = bone.head.copy() if name != "pelvis" else Vector((0, 0, hip))
         bone.matrix = m
         b.context.view_layer.update()
 
@@ -147,12 +150,12 @@ def seated(mesh, rig):
         ):
             pose(name + side, angle)
         ankle = bones["foot" + side].head
-        assert abs(ankle.z - 0.08) < 0.004 and abs(ankle.y + 0.392) < 0.004, ankle
+        assert abs(ankle.z - (hip - 0.47 * scale)) < 0.004 and abs(ankle.y + 0.392 * scale) < 0.004, ankle
     evaluated = mesh.evaluated_get(b.context.evaluated_depsgraph_get())
     vertices = evaluated.data.vertices
     assert vertices and all(math.isfinite(x) for vertex in vertices for x in vertex.co)
     assert (
-        max(v.co.z for v in vertices) < 1.42 and min(v.co.y for v in vertices) < -0.50
+        max(v.co.z for v in vertices) < 1.42 and min(v.co.y for v in vertices) < -0.50 * scale
     )
     for bone in bones:
         group = mesh.vertex_groups[bone.name].index
@@ -177,7 +180,7 @@ for i, file in enumerate(people):
             seated(mesh, rig)
         rig.rotation_mode = "XYZ"
         rig.rotation_euler.z = math.radians(50 if sitting else 24)
-        rig.location = ((i - 2) * 0.79 - 0.08, 0, 0 if sitting else 1.74)
+        rig.location = ((i - 4.5) * 0.79 - 0.08, 0, 0 if sitting else 1.74)
 
 
 def studio(name, scale, center):
@@ -221,11 +224,11 @@ if "--previews" in args:
     for z in [0.39, 1.68]:
         b.ops.mesh.primitive_cube_add(size=1, location=(0, 0, z))
         bench = b.context.object
-        bench.dimensions = (4.06, 0.37, 0.11)
+        bench.dimensions = (8.1, 0.37, 0.11)
         material = b.data.materials.new("bench")
         material.diffuse_color = (0.045, 0.12, 0.135, 1)
         bench.data.materials.append(material)
-    studio("commuters", 4.21, (0, 0, 1.69))
+    studio("commuters", 8.4, (0, 0, 1.69))
     b.ops.wm.read_factory_settings(use_empty=True)
     for i, file in enumerate(props):
         mesh, _ = load(file)
@@ -239,7 +242,7 @@ if "--previews" in args:
         factor = 0.85 / extent
         mesh.scale *= factor
         mesh.location = (
-            Vector((i % 4 - 1.5 + (0.5 if i >= 8 else 0), 0, 1.22 - 1.22 * (i // 4)))
+            Vector((i % 5 - 2, 0, 1.22 - 1.22 * (i // 5)))
             - sum(points, Vector()) * factor / 8
         )
-    studio("props", 4.25, (0, 0, 0))
+    studio("props", 5.4, (0, 0, 0))

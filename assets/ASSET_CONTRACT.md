@@ -1,16 +1,16 @@
 # 42E commuter library
 
-`npm run build:assets` rebuilds and verifies all 16 binaries. Use Node 22, npm/npx,
+`npm run build:assets` rebuilds and verifies all 25 binaries. Use Node 22, npm/npx,
 Forma 0.4.6 (pinned in the script) and Blender 4.5.1 LTS. Set `BLENDER` to the
 executable path if different from `/Applications/Blender.app/Contents/MacOS/Blender`.
 The first npx run needs registry access; the GLBs have no external dependencies.
 `npm run build:assets -- --previews` also renders the imported binaries to
 `bakeoff/stage1_previews/{commuters,props}_lineup.png`. Props use individual
-preview scales; the five people share one scale.
+preview scales; the ten people share one scale.
 
 ## Bind pose
 
-`public/assets/npc/commuter_{slim,average,stocky,heavy,student}.glb`: metres, +Y up,
+`public/assets/npc/commuter_{slim,average,stocky,heavy,student,kid,lola,lolo,businessman,dress}.glb`: metres, +Y up,
 +Z facing the aisle, +X anatomical left (`_L`, hands/feet index 0). Origin is
 the floor between ankles with footwear attached. Arms hang slightly outward.
 Bone heads below are in **model space**; s = +1 for L and -1 for R.
@@ -37,6 +37,16 @@ Armature
 | stocky | .024 | 1.694 | cap | box tee and cargo shorts |
 | heavy | .034 | 1.682 | bun | loose shirt and pants |
 | student | 0 | 1.682 | ponytail | ribbon blouse and tailored shorts |
+| kid | -0.006 | 1.253 | fringe | striped tee and shorts |
+| lola | 0.014 | 1.522 | silver bun | blouse and woven-trim skirt |
+| lolo | 0 | 1.598 | silver | collared polo and slacks |
+| businessman | 0 | 1.682 | side part | shirt, tie and slacks |
+| dress | -0.008 | 1.682 | bob | belted flared midi |
+
+Multiply nominal rig dimensions, shoulder offsets and shoes by 0.73 for kid,
+0.905 for lola and 0.95 for lolo. The runtime derives this from pelvis height.
+`prop_backpack` moves from chest to lap; `prop_bayong`, `prop_briefcase` and
+`prop_cane` move from hand_L to pelvis when seated. See `Figure.setSeated` for offsets.
 
 Only slim adds `.050 * clamp((y - .950)/.360, 0, 1)` to each listed Y.
 Terminal tails: head `(0,1.640,.012)`, hands `(s*(.263+d),.694,.072)`,
@@ -118,6 +128,15 @@ including normal splits. KB = 1,000 bytes. One mesh means one glTF mesh.
 | commuter_stocky | 2416 | 4508 | 1 | 1 | 17 | 291.056 |
 | commuter_heavy | 2112 | 3968 | 1 | 1 | 17 | 257.012 |
 | commuter_student | 2474 | 4644 | 1 | 1 | 17 | 299.644 |
+| commuter_kid | 2236 | 4208 | 1 | 1 | 17 | 272.016 |
+| commuter_lola | 2468 | 4648 | 1 | 1 | 17 | 300.024 |
+| commuter_lolo | 2236 | 4200 | 1 | 1 | 17 | 272.016 |
+| commuter_businessman | 2200 | 4136 | 1 | 1 | 17 | 267.532 |
+| commuter_dress | 2448 | 4608 | 1 | 1 | 17 | 297.432 |
+| prop_backpack | 264 | 456 | 1 | 1 | 0 | 19.176 |
+| prop_bayong | 364 | 672 | 1 | 1 | 0 | 27.544 |
+| prop_cane | 416 | 710 | 1 | 1 | 0 | 29.224 |
+| prop_briefcase | 136 | 240 | 1 | 1 | 0 | 10.628 |
 | footwear_tsinelas | 921 | 1825 | 1 | 1 | 0 | 72.420 |
 | footwear_slides | 532 | 1068 | 1 | 1 | 0 | 42.828 |
 | footwear_clogs | 1084 | 2204 | 1 | 1 | 0 | 87.036 |

@@ -54,7 +54,7 @@ async function buildProps() {
   for (const group of ['npc', 'props']) await mkdir(join(root, 'public/assets', group), { recursive: true });
   await evaluate(files.map((file) => [join(dir, file), join(scratch, file.replace(/\.forma$/, '.glb'))]));
   await bake('props', scratch);
-  for (const shape of ['slim', 'average', 'stocky', 'heavy', 'student']) {
+  for (const shape of ['slim', 'average', 'stocky', 'heavy', 'student', 'kid', 'lola', 'lolo', 'businessman', 'dress']) {
     await bake('commuter', shape);
     await nearestOnly(join(root, `public/assets/npc/commuter_${shape}.glb`));
   }

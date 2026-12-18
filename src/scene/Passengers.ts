@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { JeepPhysics } from '../engine/JeepPhysics';
 import { Spring2, clamp, damp, smoothstep } from '../engine/Spring';
-import { STUDENT, type AssetLibrary } from './AssetLibrary';
+import { BUSINESSMAN, DRESS, KID, LOLA, LOLO, STUDENT, type AssetLibrary } from './AssetLibrary';
 import {
   CabinCrowdSolver,
   FootPlantRig,
@@ -90,6 +90,9 @@ interface Rider {
   /** Driven by Conductor (target) and smoothed here (current). */
   fareReachTarget: number;
   fareReach: number;
+  chatting: number;
+  relay: number;
+  relaySide: number;
   /** Reactive brace on hard braking / cornering / jolts (0..1). */
   brace: number;
   /** Wake-up startle for drowsy riders after road bumps / jolts (0..1). */
@@ -243,6 +246,18 @@ export class Passengers {
   private nextRiderId = 1;
   private time = 0;
   private crowdFlow = 1.0;
+  onTap: () => void = () => {};
+  private speaker: Rider | null = null;
+  private listener: Rider | null = null;
+  private chatTime = -1;
+  private chatDuration = 0;
+  private turn = 0;
+  private relayTime = 0;
+  private helper: Rider | null = null;
+
+  get chatting(): boolean {
+    return !!this.speaker && Math.abs(this.speaker.chatting) > 0.25;
+  }
 
   /** Figures not currently aboard. */
   private readonly free: Figure[] = [];
@@ -268,13 +283,13 @@ export class Passengers {
     const seatAt = (side: 1 | -1, z: number) => this.seats.find((s) => s.side === side && s.z === z)!;
     const bare = { bag: null, lanyard: false, phone: false, umbrella: false, sunglasses: false };
     const opening: [Seat, Behavior, Partial<Outfit>, boolean][] = [
-      [seatAt(1, -0.96), 'window', { ...bare, build: 2, footwear: 3, umbrella: true }, false],
-      [seatAt(1, -0.4), 'phone', { ...bare, build: STUDENT, footwear: 4, phone: true }, false],
-      [seatAt(1, 0.17), 'drowsy', { ...bare, build: 1, footwear: 2, bag: 'tote' }, true],
-      [seatAt(1, 0.74), 'clasp', { ...bare, build: 3, footwear: 1, bag: 'sling', sunglasses: true }, false],
+      [seatAt(1, -0.96), 'rest', { ...bare, build: LOLA }, true],
+      [seatAt(1, -0.4), 'window', { ...bare, build: KID }, true],
+      [seatAt(1, 0.17), 'rest', { ...bare, build: BUSINESSMAN }, false],
+      [seatAt(1, 0.74), 'clasp', { ...bare, build: DRESS }, false],
       [seatAt(1, 1.88), 'rest', { build: 1, footwear: 4, phone: true }, true],
-      [seatAt(1, -1.52), 'clasp', { ...bare, build: 0, footwear: 0, lanyard: true }, false],
-      [seatAt(-1, -0.72), 'phone', { ...bare, phone: true, build: 1 }, true],
+      [seatAt(1, -1.52), 'rest', { ...bare, build: LOLO }, false],
+      [seatAt(-1, -0.72), 'phone', { ...bare, phone: true, build: STUDENT }, true],
       [seatAt(-1, 0.88), 'drowsy', {}, false],
       [seatAt(-1, 2.0), 'window', {}, true],
     ];
@@ -567,6 +582,7 @@ export class Passengers {
     // Konduktor fixed-step physics + motion planning into the same Layer-1 PBD pool.
     this.konduktor.stepPhysics(dt, physics);
     this.konduktor.planMotion(dt, physics, this.conductorTargets, this.doorwayBusy);
+    this.stepSocial(dt);
     this.activeAgents.push(this.konduktor.agent);
 
     // Build static seated knee colliders & execute 6-iteration hard PBD non-overlap solve.
@@ -581,7 +597,7 @@ export class Passengers {
         p.x = r.agent.x;
         p.z = r.agent.z;
         r.yaw = r.agent.yaw;
-        r.footRig.step(dt, r.agent, physics, r.figure.outfit.scale, this.staticKnees);
+        r.footRig.step(dt, r.agent, physics, r.figure.outfit.scale * r.figure.size, this.staticKnees);
         if (r.mode === 'walking') {
           this.checkWalkingWaypoint(r, dt);
         }
@@ -834,7 +850,8 @@ export class Passengers {
       const dz = target.z - a.z;
       const dist = Math.hypot(dx, dz);
       if (dist > 0.02) {
-        const s = Math.min(WALK_SPEED, dist * 5.5);
+        const build = r.figure.outfit.build;
+        const s = Math.min(build === LOLA || build === LOLO ? 0.67 : WALK_SPEED, dist * 5.5);
         a.desiredVx = (dx / dist) * s;
         a.desiredVz = (dz / dist) * s;
         if (s >= 0.15) a.baseYaw = Math.atan2(dx, dz);
@@ -884,6 +901,7 @@ export class Passengers {
       if (Math.abs(target.y - p.y) < 0.08 || r.path.length > 1) {
         p.y = target.y;
       }
+      if (!r.leaving && target.x === 0.75) this.onTap();
       r.path.shift();
       if (r.path.length === 0) {
         if (r.leaving) {
@@ -1189,6 +1207,9 @@ export class Passengers {
       paid,
       fareReachTarget: 0,
       fareReach: 0,
+      chatting: 0,
+      relay: 0,
+      relaySide: 0,
       brace: 0,
       drowsyStartle: 0,
       windowLook: 0,
@@ -1306,8 +1327,13 @@ export class Passengers {
     const figure = this.free.pop();
     if (!figure) return false;
 
-    const seat = wantsStrap ? null : this.pick(freeSeats);
-    const rider = this.createRider(figure, seat, {}, false);
+    const build = wantsStrap ? this.pick([0, 1, STUDENT, DRESS]) : undefined;
+    let seat = wantsStrap ? null : this.pick(freeSeats);
+    const rider = this.createRider(figure, seat, build === undefined ? {} : { build }, false);
+    const cast = rider.figure.outfit.build;
+    if (seat && (cast === LOLA || cast === LOLO) && this.rng() < 0.65) {
+      seat = freeSeats.reduce((a, b) => Math.abs(a.z - DOOR_Z) < Math.abs(b.z - DOOR_Z) ? a : b);
+    }
     rider.figure.root.position.set(1.7, CABIN.road + 0.2, DOOR_Z);
     rider.yaw = rider.baseYaw = -Math.PI / 2;
     resetCrowdAgent(rider.agent, 1.7, DOOR_Z, -Math.PI / 2);
@@ -1501,6 +1527,69 @@ export class Passengers {
 
   // --- Layer 2 & Layer 3 posing ----------------------------------------------
 
+  private stepSocial(dt: number): void {
+    const target = this.konduktor.targetRider;
+    const collecting = this.konduktor.state === 'collecting';
+    if (!collecting) {
+      this.helper = null;
+      this.relayTime = 0;
+    } else if (target && target.side !== 0 && this.relayTime === 0) {
+      let nearest = 0.72;
+      for (const r of this.riders) {
+        if (r.mode !== 'seated' || r.seat?.side !== target.side || r.id === target.id ||
+            r.figure.outfit.umbrella || r.figure.outfit.build === KID) continue;
+        const dz = target.position.z - r.seatZ;
+        if (Math.abs(dz) >= nearest) continue;
+        nearest = Math.abs(dz);
+        this.helper = r;
+        r.relaySide = Math.sign(dz) * target.side;
+      }
+    }
+    if (collecting) this.relayTime += dt;
+
+    this.chatTime += dt;
+    if (this.speaker && this.listener && (this.chatTime > this.chatDuration ||
+        this.speaker.mode !== 'seated' || this.listener.mode !== 'seated' ||
+        !this.riders.includes(this.speaker) || !this.riders.includes(this.listener))) {
+      this.speaker = this.listener = null;
+      this.chatTime = -this.between(5, 14);
+    }
+    if (!this.speaker && this.chatTime >= 0) {
+      let best = -1;
+      for (const a of this.riders) {
+        if (a.mode !== 'seated' || !a.seat || a.behavior === 'drowsy') continue;
+        for (const b of this.riders) {
+          if (b.id <= a.id || b.mode !== 'seated' || b.seat?.side !== a.seat.side ||
+              b.behavior === 'drowsy' || Math.abs(a.seatZ - b.seatZ) > 0.7) continue;
+          const family = a.figure.outfit.build === KID || b.figure.outfit.build === KID;
+          const companions = family && (a.figure.outfit.build === LOLA || b.figure.outfit.build === LOLA);
+          const score = this.rng() + (companions && this.chatDuration === 0 ? 2 : family ? 0.18 : 0);
+          if (score <= best) continue;
+          best = score;
+          this.speaker = a;
+          this.listener = b;
+        }
+      }
+      this.chatDuration = this.between(6, 11);
+      this.chatTime = this.speaker ? 0 : -3;
+      this.turn = 0;
+    }
+    const a = this.speaker, b = this.listener;
+    const active = a && b && Math.max(a.brace, b.brace) < 0.32 && target?.id !== a.id && target?.id !== b.id &&
+      this.helper !== a && this.helper !== b && Math.max(a.fareReach, b.fareReach) < 0.05;
+    if (active && this.chatTime > this.turn) {
+      this.speaker = b;
+      this.listener = a;
+      this.turn = this.chatTime + this.between(1.5, 2.8);
+    }
+    for (const r of this.riders) {
+      const other = r === a ? b : r === b ? a : null;
+      const side = active && other && r.seat ? Math.sign(other.seatZ - r.seatZ) * r.seat.side : 0;
+      r.chatting = damp(r.chatting, side, 6, dt);
+      r.relay = damp(r.relay, r === this.helper && r.brace < 0.35 ? 1 : 0, 10, dt);
+    }
+  }
+
   private composePose(rider: Rider, dt: number, context: CabinContext): void {
     const { pose, figure, sit, agent } = rider;
     const { outfit } = figure;
@@ -1519,8 +1608,10 @@ export class Passengers {
     const tuck = uprightMobile ? Math.max(agent.yieldAmount, squeeze) : 0;
 
     const hinge = Math.sin(clamp(sit, 0, 1) * Math.PI) * 0.45;
-    const seatY = 0.55 / outfit.scale;
-    pose.pelvis.set(0, THREE.MathUtils.lerp(0.886, seatY, sit), 0);
+    const size = figure.size;
+    const kid = outfit.build === KID;
+    const seatY = CABIN.seatHeight / outfit.scale + 0.1 * size;
+    pose.pelvis.set(0, THREE.MathUtils.lerp(0.886 * size, seatY, sit), 0);
     if (uprightMobile) {
       pose.pelvis.x += leanX * 0.28;
       pose.pelvis.z += leanZ * 0.28;
@@ -1543,13 +1634,15 @@ export class Passengers {
     // Layer 3: Grounded Foot-Planting & Micro-Sidestep Leg IK for upright mobile agents.
     if (uprightMobile) {
       rider.footRig.pose(agent, outfit.scale, pose.feet);
+      for (const foot of pose.feet) foot.y += 0.08 * (size - 1);
     } else {
       for (let i = 0; i < 2; i++) {
         const side = i === 0 ? 1 : -1;
+        const kick = kid ? side * Math.sin(t * 3.9) * 0.084 * (1 - brace) * sit : 0;
         pose.feet[i]!.set(
-          side * (0.096 + Math.sin(pose.footYaw) * 0.36),
-          0.08,
-          THREE.MathUtils.lerp(0.0, seatedFootZ, sit),
+          side * (0.096 + Math.sin(pose.footYaw) * 0.36) * size,
+          0.08 * size + (kid ? (seatY - 0.55 * size) * sit + kick * kick * 1.65 : 0),
+          seatedFootZ * size * sit + kick,
         );
       }
     }
@@ -1558,7 +1651,7 @@ export class Passengers {
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? 1 : -1;
       const hand = pose.hands[i]!;
-      hand.set(side * (hang - tuck * 0.055), pose.pelvis.y - 0.07 + tuck * 0.04, 0.05 + tuck * 0.07);
+      hand.set(side * (hang - tuck * 0.055) * size, pose.pelvis.y - 0.07 * size + tuck * 0.04, 0.05 + tuck * 0.07);
       if (walking && speed > 0.16) {
         const swing = Math.sin(t * 6.5 + i * Math.PI) * Math.min(1, speed / 0.8) * (1 - tuck * 0.7);
         hand.z += -swing * 0.11;
@@ -1652,6 +1745,35 @@ export class Passengers {
         right.set(-0.125, 0.69, 0.23 + belly);
       }
 
+      if (kid || outfit.build === LOLA || outfit.build === BUSINESSMAN) {
+        const reach = kid ? 0.128 : 0.173;
+        left.set(reach, 0.764, kid ? 0.18 : 0.245);
+        right.set(-reach, 0.764, kid ? 0.18 : 0.245);
+        if (kid) {
+          headYaw = Math.sin(t * 0.87) * 1.1;
+          headPitch = -0.12 + Math.sin(t * 1.8) * 0.07;
+          twist = headYaw * 0.21;
+        }
+      }
+      const chat = Math.abs(rider.chatting);
+      if (chat > 0.01) {
+        const talking = rider === this.speaker;
+        headYaw = THREE.MathUtils.lerp(headYaw, Math.sign(rider.chatting) * (talking ? 0.81 : 1.03), chat);
+        headPitch = THREE.MathUtils.lerp(headPitch, (kid ? -0.2 : 0.08) + Math.sin(t * 5.2) * (talking ? 0.035 : 0.08), chat);
+        twist = THREE.MathUtils.lerp(twist, Math.sign(rider.chatting) * 0.23, chat);
+        if (talking && !phoneOut && !outfit.umbrella) {
+          right.lerp(fareHand.set(-0.15, 0.862 + Math.sin(t * 5) * 0.039, 0.32 * size), chat);
+        }
+      }
+      if (rider.relay > 0.01) {
+        const pass = smoothstep(0.28, 0.93, this.relayTime);
+        const side = rider.relaySide;
+        const arm = side > 0 && outfit.build !== LOLO ? left : right;
+        phoneOut = false;
+        arm.lerp(fareHand.set(side * (0.32 - pass * 0.13), 0.92, 0.26 + pass * 0.18), rider.relay);
+        headYaw = THREE.MathUtils.lerp(headYaw, side * (0.95 - pass * 0.61), rider.relay);
+      }
+
       if (brace > 0.08) {
         const b = clamp(brace, 0, 1);
         left.lerp(braceHandL.set(0.14, 0.62, 0.29 + belly), b * 0.85);
@@ -1692,6 +1814,7 @@ export class Passengers {
         headPitch = THREE.MathUtils.lerp(headPitch, -0.08, fr);
       }
 
+      if (outfit.build === LOLO) left.set(0.209, 0.78, 0.295);
       for (const hand of pose.hands) hand.y += seatY - 0.55;
     }
 
@@ -1740,6 +1863,7 @@ export class Passengers {
       // Layer 2: 2-Bone Analytic Arm IK onto nearest stanchion pole or overhead grab strap
       // (for yielding/bracing standers' free hand, or walkers waiting politely in a jam).
       const canUseFixture =
+        !kid && outfit.build !== LOLO && outfit.build !== LOLA && outfit.build !== BUSINESSMAN &&
         rider.fareReach < 0.1 &&
         rider.mode !== 'pre_alight' &&
         !outfit.umbrella &&
@@ -1790,6 +1914,7 @@ export class Passengers {
       }
     }
 
+    if (sit <= 0.5 && outfit.build === LOLO) pose.hands[0].set(0.248, 0.81, 0.19 + Math.sin(t * 4) * 0.042);
     pose.phoneOut = phoneOut;
     pose.phoneScroll = phoneScroll;
     pose.bagTuck = tuck;

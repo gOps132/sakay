@@ -14,13 +14,20 @@ width, depth, spread, tone, shirt, pants, locks = {
     "stocky": (1.13, 1.12, 24, "975333", "e2a337", "425960", "241c2a"),
     "heavy": (1.18, 1.30, 34, "af6442", "9e4043", "283352", "291b24"),
     "student": (1, 1, 0, "bd805c", "fff3da", "263955", "301e26"),
+    "kid": (0.94, 0.94, -6, "c5855a", "ef9d34", "216879", "34242a"),
+    "lola": (1.06, 1.08, 14, "be8059", "bd6070", "673f58", "d1c8b8"),
+    "lolo": (1, 1, 0, "ad7049", "84a99c", "514239", "aaa69b"),
+    "businessman": (1, 1, 0, "b87752", "c4d9e4", "24304a", "271e29"),
+    "dress": (0.92, 0.93, -8, "bd805c", "ffb484", "ad463e", "301e26"),
 }[shape]
+size = {"kid": 0.73, "lola": 0.905, "lolo": 0.95}.get(shape, 1)
+skirt = shape in ("lola", "dress")
 b.ops.wm.read_factory_settings(use_empty=True)
 scene = b.context.scene
 
 
 def v(x, d, z):
-    return Vector((x, -d, z)) * 0.001
+    return Vector((x, -d, z)) * (0.001 * size)
 
 
 def rgb(h):
@@ -171,7 +178,13 @@ def hem(j, i, x, d, z):
 
 
 loft(
-    [shade, tee, tee, tee, tee, tee, tee],
+    {
+        "kid": [shade, tee, tee, cream, tee, cream, tee],
+        "lola": [shade, shade, tee, tee, tee, shade, tee],
+        "dress": [shade, shade, gold, tee, tee, cream, tee],
+        "lolo": [shade, tee, tee, tee, shade, tee, tee],
+        "businessman": [ink, ink, tee, tee, tee, tee, tee],
+    }.get(shape, [shade, tee, tee, tee, tee, tee, tee]),
     T,
     [
         (862, 0, 0, 188, 132, P),
@@ -188,7 +201,7 @@ loft(
     hem,
 )
 loft(shade, T, [(1387, 0, 0, 88, 78), (1406, 0, 0, 74, 66)], 12)
-if shape == "average":
+if shape in ("average", "lolo", "businessman"):
     panel(shade, T, 0, 123, 1302, 24, 108, 8)
     for i in range(3):
         panel(cream, T, 0, 129, 1270 + i * 26, 7, 7, 5)
@@ -200,6 +213,14 @@ if shape == "average":
             53,
             10,
         )
+if shape == "businessman":
+    strap(blue, T, [(0, 115, 1350), (0, 138, 1305), (0, 134, 1175)], 34, 9)
+    panel(ink, T, 0, 129, 1340, 32, 31, 10, 6)
+    panel(gold, P, 0, 137, 910, 45, 23, 8, 4)
+if shape == "lolo":
+    loft(hair, H, [(1465, 0, -65, 67, 28), (1525, 0, -53, 99, 65), (1608, 0, -40, 95, 66)])
+    for side in (-1, 1):
+        panel(hair, H, 17 * side, 116, 1490, 40, 13, 9, 4, -side * 12)
 if shape == "student":
     # Folded collar, two ribbon tails and a piped breast pocket.
     for side in (-1, 1):
@@ -235,7 +256,7 @@ if shape == "student":
         9,
     )
     loft("963042", H, [(1572, 0, -123, 43, 42), (1590, 0, -115, 42, 40)], 9)
-if shape == "heavy":
+if shape in ("heavy", "lola"):
     loft(
         hair,
         H,
@@ -246,7 +267,7 @@ if shape == "heavy":
             (1678, 0, -95, 30, 34),
         ],
     )
-if shape == "average":
+if shape in ("average", "dress"):
     loft(
         hair,
         H,
@@ -315,7 +336,7 @@ loft(
     cut,
 )
 for x, z, w in (
-    [] if shape != "slim" else [(49, 1576, 44), (9, 1591, 55), (-49, 1603, 36)]
+    [] if shape not in ("slim", "kid") else [(49, 1576, 44), (9, 1591, 55), (-49, 1603, 36)]
 ):
     loft(
         hair,
@@ -416,11 +437,11 @@ for s, l in [(1, "_L"), (-1, "_R")]:
         loft(ink, A, [(822, 261, 44, 28, 33), (848, 260, 38, 29, 34)], 8)
         panel(gold, A, 260, 72, 835, 25, 25, 6, 4)
     for point in V[arm_start:]:
-        point.x += s * spread * 0.001
+        point.x += s * spread * 0.001 * size
     if shape == "stocky":
         panel(blue, Q, x, 103, 641, 117, 122, 22, 10)
         panel(ink, Q, x, 116, 687, 121, 29, 11, 4)
-    if shape in ("average", "heavy"):
+    if shape in ("average", "heavy", "lolo", "businessman"):
         loft(
             blue,
             K,
@@ -497,6 +518,31 @@ for s, l in [(1, "_L"), (-1, "_R")]:
         0.76,
         toe,
     )
+if skirt:
+    # One continuous skirt: centre folds follow both thighs, edges their near leg.
+    # Blending to shin below the knee turns the hem down over the seated lap.
+    start = len(V)
+    loft([blue, cream, blue, blue, blue, blue, blue], P, [
+        (389, 0, 5, 232, 114), (412, 0, 5, 230, 115), (425, 0, 5, 229, 116),
+        (486, 0, 7, 224, 127), (568, 0, 6, 219, 122), (735, 0, 0, 211, 135),
+        (851, 0, -3, 202, 147), (961, 0, 0, 182, 127),
+    ], 16, 0.57)
+    for i, point in enumerate(V[start:]):
+        row = i // 16
+        left = max(0, min(1, 0.5 + point.x / (0.16 * size)))
+        leg = [1, 1, 1, 1, 1, 1, 0.39, 0][row]
+        shin = [1, 0.97, 0.93, 0.5, 0, 0, 0, 0][row]
+        weights = {P: 1 - leg}
+        for suffix, fraction in (("_L", left), ("_R", 1 - left)):
+            weights["thigh" + suffix] = leg * fraction * (1 - shin)
+            weights["shin" + suffix] = leg * fraction * shin
+        W[start + i] = {name: w for name, w in weights.items() if w > 0}
+if shape == "kid":
+    for point, weight in zip(V, W):
+        if weight == H:
+            point -= v(0, 12, 1465)
+            point *= 1.16
+            point += v(0, 12, 1465)
 # Lengthen the slim torso while retaining shared knee and seat anchors.
 if shape == "slim":
 

@@ -7,11 +7,17 @@ import { createRimMaterial } from './materials';
  * `assets/ASSET_CONTRACT.md`): loaded once from `public/assets/`, then shared.
  */
 
-export const BUILDS = ['slim', 'average', 'stocky', 'heavy', 'student'] as const;
+export const BUILDS = ['slim', 'average', 'stocky', 'heavy', 'student', 'kid', 'lola', 'lolo', 'businessman', 'dress'] as const;
+export const KID = BUILDS.indexOf('kid');
+export const LOLA = BUILDS.indexOf('lola');
+export const LOLO = BUILDS.indexOf('lolo');
+export const BUSINESSMAN = BUILDS.indexOf('businessman');
+export const DRESS = BUILDS.indexOf('dress');
 /** The school-uniform build. */
 export const STUDENT = BUILDS.indexOf('student');
 export const FOOTWEAR = ['tsinelas', 'slides', 'clogs', 'sneakers', 'black_shoes'] as const;
-export const PROPS = ['sling_bag', 'bpo_lanyard', 'phone', 'tote_bag', 'umbrella', 'sunglasses'] as const;
+export const PROPS = ['sling_bag', 'bpo_lanyard', 'phone', 'tote_bag', 'umbrella', 'sunglasses',
+  'backpack', 'bayong', 'cane', 'briefcase'] as const;
 export type Prop = (typeof PROPS)[number];
 
 export const BONES = [
@@ -29,6 +35,7 @@ export interface BoneBind {
 }
 
 export interface CommuterTemplate {
+  size: number;
   scene: THREE.Object3D;
   bind: Record<BoneName, BoneBind>;
 }
@@ -212,17 +219,18 @@ function template(scene: THREE.Object3D): CommuterTemplate {
       parentInverse: bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert(),
     };
   }
+  const size = bind.pelvis.position.y / 0.89;
   // The baked palette is only a preview: every rider slot brings its own.
   scene.traverse((object) => {
     const mesh = object as THREE.Mesh;
     if (!mesh.isMesh) return;
-    weighSway(mesh.geometry);
+    weighSway(mesh.geometry, size);
     for (const material of [mesh.material].flat()) {
       (material as THREE.MeshStandardMaterial).map?.dispose();
       material.dispose();
     }
   });
-  return { scene, bind };
+  return { scene, bind, size };
 }
 
 /**
@@ -230,7 +238,7 @@ function template(scene: THREE.Object3D): CommuterTemplate {
  * cloth type from its palette U (.3 top, .5 bottom, .7 hair), trim and cuffs included, and
  * the weight then depends on bind position alone, so no edge inside a shell can split.
  */
-function weighSway(geometry: THREE.BufferGeometry): void {
+function weighSway(geometry: THREE.BufferGeometry, size: number): void {
   const position = geometry.getAttribute('position');
   const uv = geometry.getAttribute('uv');
   const index = geometry.index!;
@@ -261,8 +269,8 @@ function weighSway(geometry: THREE.BufferGeometry): void {
   const { smoothstep } = THREE.MathUtils;
   const weights = new Float32Array(position.count);
   for (let i = 0; i < position.count; i++) {
-    const x = Math.abs(position.getX(i));
-    const y = position.getY(i);
+    const x = Math.abs(position.getX(i)) / size;
+    const y = position.getY(i) / size;
     const region = cloth[shell(i)];
     if (region === 1) {
       // Shirt hem, and the sleeve ends out past the torso.
