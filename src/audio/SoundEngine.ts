@@ -20,6 +20,7 @@ interface Graph {
   engineOscillators: OscillatorNode[];
   roadGain: GainNode;
   rainGain: GainNode;
+  chatter: GainNode;
   noise: AudioBuffer;
   synth: LofiSynth;
 }
@@ -44,6 +45,8 @@ export class SoundEngine {
   private playerRouted = false;
   private rainAmount = 0;
   private dropTimer = 0;
+  private murmurTimer = 0;
+  private hornReady = 0;
   private paused = false;
 
   constructor() {
@@ -140,9 +143,26 @@ export class SoundEngine {
     return accepted.length;
   }
 
-  update(dt: number, speed: number, accel: number, rain: number): void {
+  update(dt: number, speed: number, accel: number, rain: number, riders: number, chatting: boolean, nearStop: boolean): void {
     const g = this.graph;
-    if (!g || g.context.state !== 'running') return;
+    if (!g || this.paused || g.context.state !== 'running') return;
+    if (riders <= 0) {
+      g.chatter.gain.cancelScheduledValues(g.context.currentTime);
+      g.chatter.gain.setValueAtTime(0, g.context.currentTime);
+    } else {
+      ramp(g.context, g.chatter.gain, Math.min(1, riders / 13) * (chatting ? 1.24 : 1), 0.45);
+      this.murmurTimer -= dt;
+      if (this.murmurTimer <= 0) {
+        this.murmur(g);
+        this.murmurTimer = (0.24 + Math.random() * 0.63) * (chatting ? 0.7 : 1);
+      }
+    }
+    if (nearStop && speed > 1 && accel < -0.55 && g.context.currentTime >= this.hornReady) {
+      this.hornReady = g.context.currentTime + 20 + Math.random() * 15;
+      for (const delay of [0, 0.245]) {
+        for (const hz of [392, 493]) this.tone(g, hz, delay, delay ? 0.19 : 0.135, 0.037, 'triangle');
+      }
+    }
     const rpm = clamp(speed / 12, 0, 1);
     const load = clamp(accel / 1.2, 0, 1);
     // Sawtooth "firing" note plus a sub, both climbing with speed.
@@ -165,6 +185,67 @@ export class SoundEngine {
         this.burst(g.ambience, 1800 + Math.random() * 3600, 9, 0.025 * this.rainAmount * Math.random(), 0.03);
       }
     }
+  }
+
+  tapCard(): void {
+    const g = this.graph;
+    if (g && !this.paused && this.running) this.tone(g, 2500, 0, 0.087, 0.028, 'sine');
+  }
+
+  private tone(g: Graph, hz: number, delay: number, length: number, level: number, type: OscillatorType): void {
+    const at = g.context.currentTime + delay;
+    const voice = g.context.createOscillator();
+    voice.type = type;
+    voice.frequency.setValueAtTime(hz, at);
+    voice.frequency.linearRampToValueAtTime(hz * 0.988, at + length);
+    const amp = g.context.createGain();
+    amp.gain.setValueAtTime(0, at).linearRampToValueAtTime(level, at + 0.009)
+      .setValueAtTime(level, at + length * 0.7).linearRampToValueAtTime(0, at + length);
+    voice.connect(amp).connect(g.ambience);
+    voice.start(at);
+    voice.stop(at + length);
+  }
+
+  /** A breathy, low voiced phrase. Two moving resonances share a syllable envelope. */
+  private murmur(g: Graph): void {
+    const c = g.context;
+    const voice = c.createOscillator();
+    voice.type = 'sawtooth';
+    const pitch = 101 + Math.random() * 97;
+    const breath = c.createBufferSource();
+    breath.buffer = g.noise;
+    const air = c.createGain();
+    air.gain.value = 0.43;
+    breath.connect(air);
+    const amp = c.createGain();
+    amp.gain.value = 0;
+    amp.connect(g.chatter);
+    const bands = [440, 1190].map((hz) => {
+      const band = c.createBiquadFilter();
+      band.type = 'bandpass';
+      band.frequency.value = hz;
+      band.Q.value = 3.8;
+      voice.connect(band);
+      air.connect(band);
+      band.connect(amp);
+      return band;
+    });
+    let at = c.currentTime;
+    const count = 3 + Math.floor(Math.random() * 4);
+    voice.frequency.value = pitch;
+    voice.start(at);
+    breath.start(at, Math.random());
+    for (let i = 0; i < count; i++) {
+      const length = 0.12 + Math.random() * 0.14;
+      voice.frequency.setTargetAtTime(pitch * (0.88 + Math.random() * 0.22), at, 0.06);
+      bands[0]!.frequency.setTargetAtTime(320 + Math.random() * 310, at, 0.045);
+      bands[1]!.frequency.setTargetAtTime(890 + Math.random() * 690, at, 0.055);
+      amp.gain.setValueAtTime(0, at).linearRampToValueAtTime(0.028 + Math.random() * 0.037, at + length * 0.36)
+        .linearRampToValueAtTime(0, at + length);
+      at += length + Math.random() * 0.034;
+    }
+    voice.stop(at);
+    breath.stop(at);
   }
 
   bump(strength: number): void {
@@ -335,6 +416,7 @@ export class SoundEngine {
       engineOscillators,
       roadGain,
       rainGain,
+      chatter: gain(0, ambience),
       noise,
       synth,
     };

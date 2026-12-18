@@ -8,7 +8,7 @@ hazy distant island horizons, vague atmospheric impressions of real map building
 adjustable traffic and passenger flow.
 
 Raw Three.js + TypeScript + Vite. The cabin, city, sea, textures and sound are generated in
-code. The 16 commuters and what they carry are small faceted models built offline from source
+code. The 25 commuter, footwear and prop models are built offline from source
 (`assets/`), and the offline starter route/coast data live in `public/data/`.
 
 ```sh
@@ -50,7 +50,9 @@ brushstrokes over the Fresnel ocean.
 Sound starts on your first click or key press. "Music" mutes only the music, so the jeep
 ambience can sit under whatever you're playing elsewhere.
 
-Riders come in five builds, including a student in school uniform. Add `?seed=123` to the URL
+Riders come in ten builds, including kids, grandparents, students and office workers.
+Neighbors chat and help pass fares. Cabin chatter follows occupancy; boarding chimes and
+occasional double horn toots share the Ambience control. Add `?seed=123` to the URL
 to replay the same crowd.
 
 ## Frame rate

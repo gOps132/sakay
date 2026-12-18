@@ -136,6 +136,7 @@ export class App implements EngineClient {
     this.interior = new JeepInterior(this.atmosphere.film, this.atmosphere.rainGlass);
     this.interior.setRouteSign(initialRoute.code, initialRoute.name);
     this.passengers = new Passengers(this.interior.straps, assets, this.seed);
+    this.passengers.onTap = () => this.sound.tapCard();
     const initialCrowd = fromUrl?.street?.crowd ?? saved?.street?.crowd;
     if (initialCrowd !== undefined) this.passengers.setCrowd(initialCrowd);
     this.city = new CityStreamer(initialRoute, routeEngine.coast);
@@ -531,7 +532,8 @@ export class App implements EngineClient {
       this.exteriorDirty = false;
     }
     this.post.update(this.rideElapsed, atmosphere, physics.speed, splitSpec);
-    if (!this.paused) this.sound.update(rideDt, physics.speed, physics.accelLong, look.rain);
+    if (!this.paused) this.sound.update(rideDt, physics.speed, physics.accelLong, look.rain,
+      this.passengers.count, this.passengers.chatting, this.cabinContext.nearStop);
     this.hud.setRoutePosition(physics.s, physics.pose);
     this.hud.setRideStatus(physics.speedKmh, physics.state === 'STOPPED_DOOR_OPEN');
   }

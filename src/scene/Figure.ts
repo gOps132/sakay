@@ -3,6 +3,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { clamp } from '../engine/Spring';
 import {
   BONES,
+  BUSINESSMAN, DRESS, KID, LOLA, LOLO,
   BUILDS,
   FOOTWEAR,
   PROPS,
@@ -46,6 +47,11 @@ const UNIFORM_BOTTOMS = ['#263252', '#475368', '#6b2735', '#2c4a3a'];
 const DARK_HAIR = ['#1c1618', '#241c2a', '#2a1c1c'];
 const SNEAKERS = FOOTWEAR.indexOf('sneakers');
 const BLACK_SHOES = FOOTWEAR.indexOf('black_shoes');
+const DRESSES = [
+  ['#f4ae59', '#c24d3e'], ['#f8d7c0', '#7eaaa1'], ['#df8056', '#343856'],
+  ['#a4cec4', '#25605e'], ['#e4a3af', '#733753'], ['#ecc980', '#814039'],
+] as const;
+TOPS.push('#e8b9a0', '#587c78', '#a94731', '#84bac2', '#dcc469', '#773859', '#557c49', '#f38b65');
 
 /** A repeatable draw from `rng`, a source of numbers in [0, 1). */
 export function randomOutfit(rng: () => number, build = Math.floor(rng() * BUILDS.length)): Outfit {
@@ -56,22 +62,26 @@ export function randomOutfit(rng: () => number, build = Math.floor(rng() * BUILD
   // Both hands are never asked to hold two things: an umbrella rules out a phone or tote.
   const umbrella = bag !== 'tote' && rng() < 0.18;
   const student = build === STUDENT;
+  const elder = build === LOLA || build === LOLO;
+  const office = build === BUSINESSMAN;
+  const signature = elder || office || build === KID;
+  const dress = build === DRESS || build === LOLA ? from(DRESSES) : null;
   return {
     build,
-    scale: between(0.95, 1.035),
-    slouch: between(-0.02, 0.13),
-    kneeSpread: between(0.01, 0.2),
+    scale: signature ? between(0.985, 1.015) : between(0.95, 1.035),
+    slouch: elder ? between(0.08, 0.14) : between(-0.02, 0.1),
+    kneeSpread: between(0.01, dress ? 0.055 : 0.2),
     skin: from(SKIN),
-    top: student ? UNIFORM_TOP : from(TOPS),
-    bottom: from(student ? UNIFORM_BOTTOMS : BOTTOMS),
-    hair: from(student ? DARK_HAIR : HAIR),
+    top: dress?.[0] ?? (student ? UNIFORM_TOP : office ? from(['#c2d6dd', '#f3ebd8', '#b5c6c0']) : from(TOPS)),
+    bottom: dress?.[1] ?? from(student || office ? UNIFORM_BOTTOMS : BOTTOMS),
+    hair: elder ? from(['#c8bdae', '#9f9e9b', '#dfd9cd']) : from(student ? DARK_HAIR : HAIR),
     // School shoes, or sneakers.
-    footwear: student ? (rng() < 0.65 ? BLACK_SHOES : SNEAKERS) : Math.floor(rng() * FOOTWEAR.length),
-    bag,
-    lanyard: bag === null && rng() < 0.45,
-    phone: !umbrella && bag !== 'tote' && rng() < 0.7,
-    umbrella,
-    sunglasses: rng() < 0.25,
+    footwear: office ? BLACK_SHOES : build === KID ? SNEAKERS : student ? (rng() < 0.65 ? BLACK_SHOES : SNEAKERS) : Math.floor(rng() * FOOTWEAR.length),
+    bag: signature ? null : bag,
+    lanyard: !signature && !dress && bag === null && rng() < 0.45,
+    phone: !signature && !umbrella && bag !== 'tote' && rng() < 0.7,
+    umbrella: !signature && umbrella,
+    sunglasses: !signature && rng() < 0.25,
   };
 }
 
@@ -186,15 +196,15 @@ const UMBRELLA_LAP_IN_HAND = euler(-90, 0, 0);
 const UMBRELLA_DOWN_IN_HAND = euler(90, 0, 0);
 
 /** Per build: how far the lanyard sits off the chest. */
-const LANYARD_DEPTH = [0.9, 1, 1.12, 1.3, 1];
+const LANYARD_DEPTH = [0.9, 1, 1.12, 1.3, 1, 0.94, 1.08, 1, 1, 0.93];
 /** Per build: extra clearance for lap and belly items. */
-export const BUILD_BELLY = [0, 0, 0.02, 0.035, 0];
+export const BUILD_BELLY = [0, 0, 0.02, 0.035, 0, 0, 0.012, 0, 0, 0];
 /** Per build: half the extra shoulder spread. */
-export const BUILD_SPREAD = [-0.01, 0, 0.024, 0.034, 0];
+export const BUILD_SPREAD = [-0.01, 0, 0.024, 0.034, 0, -0.006, 0.014, 0, 0, -0.008];
 /** Builds wide enough that two of them should not share neighbouring seats. */
-export const BUILD_BROAD = [false, false, true, true, false];
+export const BUILD_BROAD = [false, false, true, true, false, false, false, false, false, false];
 /** Unscaled half-width across shoulders/upper arms per build (metres). */
-export const BUILD_SHOULDER_HALF = [0.215, 0.235, 0.265, 0.28, 0.23] as const;
+export const BUILD_SHOULDER_HALF = [0.215, 0.235, 0.265, 0.28, 0.23, 0.17, 0.226, 0.224, 0.235, 0.227] as const;
 
 /** Effective seated shoulder half-width in metres for personal-space solving. */
 export function shoulderHalfWidth(outfit: Outfit): number {
@@ -274,6 +284,10 @@ export class Figure {
   private readonly mounts: Mount[];
   private readonly palette: Palette;
   private uniformGeometry?: THREE.BufferGeometry;
+
+  get size(): number {
+    return this.rig.template.size;
+  }
 
   /** The conductor has a dedicated slot. Never recolour shared commuter meshes. */
   dressConductor(topHex = '#ece8de'): void {
@@ -402,6 +416,7 @@ export class Figure {
     this.shoes[1].mesh.geometry = footwear.right;
     this.attach(this.shoes[0], 'foot_L');
     this.attach(this.shoes[1], 'foot_R');
+    for (const shoe of this.shoes) shoe.mesh.scale.setScalar(this.size);
 
     const carried: Record<Prop, boolean> = {
       sling_bag: outfit.bag === 'sling',
@@ -410,8 +425,13 @@ export class Figure {
       phone: outfit.phone,
       umbrella: outfit.umbrella,
       sunglasses: outfit.sunglasses,
+      backpack: outfit.build === KID,
+      bayong: outfit.build === LOLA,
+      cane: outfit.build === LOLO,
+      briefcase: outfit.build === BUSINESSMAN,
     };
     for (const name of PROPS) this.props[name].socket.visible = carried[name];
+    for (const name of ['backpack', 'bayong', 'briefcase', 'cane'] as const) this.attach(this.props[name], 'pelvis');
     this.attach(this.props.phone, 'hand_R');
     this.attach(this.props.umbrella, 'hand_R');
     this.props.phone.mesh.position.copy(PHONE_GRIP);
@@ -491,6 +511,10 @@ export class Figure {
 
     this.solveArm(pose, 'upperArm_L', 'forearm_L', 'hand_L', 0, 1);
     if (outfit.bag === 'tote' && pose.sit <= 0.5) this.hangTote();
+    if (pose.sit <= 0.5 && (outfit.build === LOLA || outfit.build === BUSINESSMAN || outfit.build === LOLO)) {
+      const prop = outfit.build === LOLA ? this.props.bayong : outfit.build === LOLO ? this.props.cane : this.props.briefcase;
+      prop.socket.quaternion.copy(bind.hand_L.quaternion).invert().multiply(inverse.copy(limbD).invert());
+    }
     this.solveArm(pose, 'upperArm_R', 'forearm_R', 'hand_R', 1, -1);
     if (outfit.phone) {
       this.props.phone.socket.visible = pose.phoneOut;
@@ -543,7 +567,26 @@ export class Figure {
   private setSeated(seated: boolean): void {
     const { outfit } = this;
     const belly = BUILD_BELLY[outfit.build]!;
-    const { sling_bag: sling, tote_bag: tote } = this.props;
+    const { sling_bag: sling, tote_bag: tote, backpack, bayong, briefcase, cane } = this.props;
+    if (outfit.build === KID) {
+      const bone = seated ? 'pelvis' : 'chest';
+      if (backpack.socket.parent !== this.rig.bones[bone]) this.attach(backpack, bone);
+      backpack.mesh.scale.setScalar(0.83);
+      backpack.mesh.position.set(0, seated ? 0.188 : 0.015, seated ? 0.18 : -0.128);
+      backpack.mesh.rotation.y = seated ? 0 : Math.PI;
+    } else if (outfit.build === LOLA || outfit.build === BUSINESSMAN || outfit.build === LOLO) {
+      const prop = outfit.build === LOLA ? bayong : outfit.build === LOLO ? cane : briefcase;
+      const bone = seated ? 'pelvis' : 'hand_L';
+      if (prop.socket.parent !== this.rig.bones[bone]) this.attach(prop, bone);
+      if (prop === cane) {
+        if (seated) prop.mesh.position.set(0.209, 0.31 / outfit.scale - 0.1 * this.size, 0.34);
+        else prop.mesh.position.set(0.003, -0.045, 0.018);
+      } else {
+        if (seated) prop.mesh.position.set(0, prop === bayong ? 0.198 : 0.21, 0.257);
+        else prop.mesh.position.set(0.018, prop === bayong ? -0.26 : -0.248, 0.018);
+        prop.mesh.rotation.set(seated ? -0.13 : 0, seated ? 0 : Math.PI / 2, 0);
+      }
+    }
     if (outfit.bag === 'sling') {
       const bone = seated ? 'pelvis' : 'spine';
       if (sling.socket.parent !== this.rig.bones[bone]) this.attach(sling, bone);
