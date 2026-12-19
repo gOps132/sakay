@@ -1,11 +1,9 @@
 <a id="readme-top"></a>
 
-<!--
-  Logo: the owner is choosing one. When docs/images/logo.png exists, add it above the title:
-  <img src="docs/images/logo.png" alt="sakay logo" width="120">
--->
 
 <div align="center">
+
+<img src="docs/images/logo.png" alt="Sakay logo" width="320">
 
 <h1>sakay</h1>
 
