@@ -58,7 +58,6 @@
     <li><a href="#project-layout">Project Layout</a></li>
     <li><a href="#roadmap">Roadmap</a></li>
     <li><a href="#contributing">Contributing</a></li>
-    <li><a href="#license">License</a></li>
     <li><a href="#acknowledgments">Acknowledgments</a></li>
   </ol>
 </details>
@@ -315,12 +314,6 @@ controls, layout or route data change.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
-## License
-
-This repository does not currently specify a license.
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
 ## Acknowledgments
 
 - [OpenStreetMap](https://www.openstreetmap.org/) and its contributors, for the coastline and
@@ -334,16 +327,3 @@ This repository does not currently specify a license.
 - [playwright-core](https://playwright.dev/), for the browser test and performance scripts
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
-
-<!-- Reference-style definitions -->
-[stars-shield]: https://img.shields.io/github/stars/gOps132/sakay?style=for-the-badge
-[stars-url]: https://github.com/gOps132/sakay/stargazers
-[forks-shield]: https://img.shields.io/github/forks/gOps132/sakay?style=for-the-badge
-[forks-url]: https://github.com/gOps132/sakay/network/members
-[issues-shield]: https://img.shields.io/github/issues/gOps132/sakay?style=for-the-badge
-[issues-url]: https://github.com/gOps132/sakay/issues
-[contributors-shield]: https://img.shields.io/github/contributors/gOps132/sakay?style=for-the-badge
-[contributors-url]: https://github.com/gOps132/sakay/graphs/contributors
-[roadmap-url]: ROADMAP.md
-[contributing-url]: AGENTS.md
-[hero-image]: docs/images/01-archetypes-diverse-cabin.jpg
